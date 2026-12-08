@@ -82,7 +82,12 @@ D1 and a Stripe test double), a production build and `wrangler deploy --dry-run`
 
 Deployment is automatic: every push to `main` on GitHub is built and deployed by Cloudflare Workers Builds to the
 `soconvenient` Worker (https://soconvenient.administrator-946.workers.dev), using the production database
-`soconvenient-production` and bucket `soconvenient-production`. No Wrangler commands are needed for a normal release.
+`soconvenient-production`. No Wrangler commands are needed for a normal release.
+
+File storage (R2) is not connected yet because R2 is not enabled on the Cloudflare account. Until it is, every
+upload (photos, documents, receipts) refuses with "File uploads aren't available yet". To connect it: enable R2 in
+the dashboard, run `npx wrangler r2 bucket create soconvenient-production`, replace `"r2_buckets": []` in the
+production section of `wrangler.jsonc` with the line in the comment above it, and push.
 
 What a build does:
 

@@ -18,6 +18,18 @@ const PURPOSES: Record<string, { visibility: "public" | "private"; kind: Kind; s
 };
 const MAX_BYTES = 8 * 1024 * 1024;
 
+/** The R2 bucket, or null where file storage hasn't been connected to this deployment yet. */
+export function storage(ctx: Ctx): R2Bucket | null {
+  return (ctx.env as { BUCKET?: R2Bucket }).BUCKET ?? null;
+}
+
+/** File storage, failing closed with a truthful message when it isn't connected. */
+export function requireStorage(ctx: Ctx): R2Bucket {
+  const bucket = storage(ctx);
+  if (!bucket) throw new AppError(503, "File uploads aren't available yet. Please try again later or contact support.");
+  return bucket;
+}
+
 /** Identify the file from its leading bytes — the client-supplied type and name are never trusted. */
 function sniff(bytes: Uint8Array): { type: string; ext: string } | null {
   const b = bytes;
@@ -31,6 +43,7 @@ function sniff(bytes: Uint8Array): { type: string; ext: string } | null {
 export async function handleUpload(ctx: Ctx, request: Request): Promise<{ key: string; url: string; filename: string }> {
   const user = ctx.user;
   if (!user) throw new AppError(401, "Please sign in to continue.");
+  const bucket = requireStorage(ctx);
   await rateLimit(ctx, `upload:${user.id}`, 60, 3600);
   if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BYTES + 100_000) throw new AppError(413, "Files can be up to 8 MB.");
   let form: FormData;
@@ -52,7 +65,7 @@ export async function handleUpload(ctx: Ctx, request: Request): Promise<{ key: s
     throw bad(spec.kind === "image" ? "Upload a JPEG, PNG or WebP image." : "Upload a JPEG, PNG, WebP image or a PDF.");
   }
   const key = `${spec.visibility}/${purpose}/${user.id}/${randomToken(18)}.${detected.ext}`;
-  await ctx.env.BUCKET.put(key, buffer, { httpMetadata: { contentType: detected.type } });
+  await bucket.put(key, buffer, { httpMetadata: { contentType: detected.type } });
   const filename = file.name.replace(/[^\w.\- ]+/g, "_").slice(0, 100) || `upload.${detected.ext}`;
   await run(ctx.db, "INSERT INTO uploads (key, user_id, purpose, visibility, content_type, size, filename, created_at) VALUES (?,?,?,?,?,?,?,?)", key, user.id, purpose, spec.visibility, detected.type, file.size, filename, ctx.now);
   return { key, url: fileUrl(key), filename };
@@ -90,7 +103,7 @@ export async function serveFile(ctx: Ctx, key: string): Promise<Response> {
   if (!up) throw notFound();
   const isPublic = up.visibility === "public";
   if (!isPublic && !(await mayRead(ctx, up))) throw notFound(); // 404, not 403: never confirm a private file exists
-  const object = await ctx.env.BUCKET.get(key);
+  const object = await storage(ctx)?.get(key);
   if (!object) throw notFound();
   await recordStaffView(ctx, up);
   return new Response(object.body, {
@@ -126,7 +139,7 @@ async function recordStaffView(ctx: Ctx, up: UploadRow): Promise<void> {
 export async function discardUpload(ctx: Ctx, key: string): Promise<void> {
   await run(ctx.db, "UPDATE uploads SET entity_type = NULL, entity_id = NULL WHERE key = ?", key);
   try {
-    await ctx.env.BUCKET.delete(key);
+    await requireStorage(ctx).delete(key);
     await run(ctx.db, "DELETE FROM uploads WHERE key = ? AND entity_id IS NULL", key);
   } catch (e) {
     console.error("upload discard deferred to the orphan purge", key, e instanceof Error ? e.message : e);
@@ -135,9 +148,11 @@ export async function discardUpload(ctx: Ctx, key: string): Promise<void> {
 
 /** Housekeeping: remove files that were uploaded but never attached to anything. */
 export async function purgeOrphanUploads(ctx: Ctx): Promise<void> {
+  const bucket = storage(ctx);
+  if (!bucket) return;
   const stale = await all<{ key: string }>(ctx.db, "SELECT key FROM uploads WHERE entity_id IS NULL AND created_at < ? LIMIT 50", ctx.now - 86_400_000);
   for (const s of stale) {
-    await ctx.env.BUCKET.delete(s.key);
+    await bucket.delete(s.key);
     await run(ctx.db, "DELETE FROM uploads WHERE key = ? AND entity_id IS NULL", s.key);
   }
 }

@@ -20,7 +20,7 @@ async function upload(c: Client, purpose: string, bytes: Uint8Array, name = "pho
   if (res.status !== 200) throw new Error(`upload failed: ${res.status}`);
   return ((await res.json()) as { data: { key: string } }).data.key;
 }
-const stored = async (key: string) => ({ row: Boolean(await row("SELECT 1 AS x FROM uploads WHERE key = ?", key)), file: (await env.BUCKET.head(key)) !== null });
+const stored = async (key: string) => ({ row: Boolean(await row("SELECT 1 AS x FROM uploads WHERE key = ?", key)), file: (await env.BUCKET!.head(key)) !== null });
 const audited = (action: string, entityId: string) => rows<{ reason: string | null; meta: string | null; actor_id: string | null }>("SELECT reason, meta, actor_id FROM audit_log WHERE action = ? AND entity_id = ? ORDER BY created_at", action, entityId);
 
 let admin: Client;
@@ -103,7 +103,7 @@ describe("removing application documents", () => {
     expect((await anon().call("document.remove", { id: doc.id })).status).toBe(401);
 
     await applicant.must("document.remove", { id: doc.id });
-    expect((await env.BUCKET.head(doc.key))).toBeNull(); // the file itself is deleted
+    expect((await env.BUCKET!.head(doc.key))).toBeNull(); // the file itself is deleted
     expect((await applicant.get(`/files/${doc.key.slice(8)}`)).status).toBe(404);
     expect((await row("SELECT status, removed_at IS NOT NULL AS removed FROM documents WHERE id = ?", doc.id))).toEqual({ status: "submitted", removed: 1 });
     expect((await applicant.call("document.remove", { id: doc.id })).status).toBe(404); // already removed
@@ -129,7 +129,7 @@ describe("removing application documents", () => {
     const refusal = await applicant.call("document.remove", { id: accepted.id });
     expect(refusal.status).toBe(409);
     expect(refusal.error?.message).toContain("accepted");
-    expect(await env.BUCKET.head(accepted.key)).not.toBeNull();
+    expect(await env.BUCKET!.head(accepted.key)).not.toBeNull();
 
     // Once the application has been decided, only a document staff rejected can be withdrawn.
     const rejected = await document(applicant);
@@ -144,7 +144,7 @@ describe("removing application documents", () => {
     // A closed application can't have its paperwork changed.
     await admin.must("admin.provider.review", { user_id: applicant.userId, action: "suspend", reason: "Complaint under investigation" });
     expect((await applicant.call("document.remove", { id: submitted.id })).status).toBe(403);
-    expect(await env.BUCKET.head(submitted.key)).not.toBeNull();
+    expect(await env.BUCKET!.head(submitted.key)).not.toBeNull();
   });
 
   it("shopper/driver applicants can withdraw their documents on the same terms", async () => {

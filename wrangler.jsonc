@@ -35,6 +35,7 @@
     },
     "production": {
       "name": "soconvenient",
+      "preview_urls": false,
       "vars": { "APP_ENV": "production", "POSTCODE_LOOKUP_URL": "https://api.postcodes.io" },
       "triggers": { "crons": ["* * * * *"] },
       "d1_databases": [
@@ -46,7 +47,10 @@
           "migrations_dir": "migrations"
         }
       ],
-      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "soconvenient-production" }]
+      // R2 is not enabled on the Cloudflare account yet, so production has no file storage: uploads refuse with a
+      // clear message. To connect it, enable R2, create the bucket, and set:
+      //   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "soconvenient-production" }]
+      "r2_buckets": []
     }
   }
 }

@@ -22,7 +22,7 @@ async function upload(c: Client, purpose: string, bytes: Uint8Array, name = "pho
   if (res.status !== 200) throw new Error(`upload failed: ${res.status}`);
   return ((await res.json()) as { data: { key: string } }).data.key;
 }
-const stored = async (key: string) => ({ row: Boolean(await row("SELECT 1 AS x FROM uploads WHERE key = ?", key)), file: (await env.BUCKET.head(key)) !== null });
+const stored = async (key: string) => ({ row: Boolean(await row("SELECT 1 AS x FROM uploads WHERE key = ?", key)), file: (await env.BUCKET!.head(key)) !== null });
 async function document(c: Client, context: "provider" | "driver", kind: string, expires_on = "") {
   const key = await upload(c, "document", PDF, "evidence.pdf", "application/pdf");
   const { id } = await c.must<{ id: string }>("document.add", { context, kind, upload_key: key, expires_on });

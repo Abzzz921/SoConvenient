@@ -178,8 +178,8 @@ describe("uploads", () => {
     await row("UPDATE uploads SET created_at = ? WHERE key = ? RETURNING key", Date.now() - 2 * 86_400_000, key);
     await runScheduled(env);
     expect(await row("SELECT 1 AS x FROM uploads WHERE key = ?", orphan)).toBeNull();
-    expect(await env.BUCKET.head(orphan)).toBeNull();
-    expect(await env.BUCKET.head(key)).not.toBeNull();
+    expect(await env.BUCKET!.head(orphan)).toBeNull();
+    expect(await env.BUCKET!.head(key)).not.toBeNull();
   });
 });
 

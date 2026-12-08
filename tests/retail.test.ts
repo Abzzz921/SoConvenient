@@ -575,14 +575,14 @@ describe("catalogue images and categories", () => {
     const details = { id: created.id, branch_id: grocery.branchId, name: `Honey ${uniq()}`, source: "Shelf price checked in store", checked_on: today(), orderable: true, publish: true, variants: [{ id: (await row("SELECT id FROM variants WHERE product_id = ?", created.id))!.id, label: "", unit: "each", cost_gbp: "4", availability: "in_stock", active: true }] };
     const second = await uploadImage(admin, "product");
     await admin.must("admin.product.save", { ...details, image_key: second });
-    expect(await env.BUCKET.head(first)).toBeNull(); // the replaced file is not left behind
+    expect(await env.BUCKET!.head(first)).toBeNull(); // the replaced file is not left behind
     expect(await row("SELECT 1 AS x FROM uploads WHERE key = ?", first)).toBeNull();
 
     expect((await (await staff("support")).call("admin.product.image.remove", { id: created.id })).status).toBe(403);
     expect((await admin.call("admin.product.image.remove", { id: "prd_missing" })).status).toBe(404);
     expect(await admin.must("admin.product.image.remove", { id: created.id })).toEqual({ removed: true });
     expect(await row("SELECT image_key, status FROM products WHERE id = ?", created.id)).toEqual({ image_key: null, status: "published" });
-    expect(await env.BUCKET.head(second)).toBeNull();
+    expect(await env.BUCKET!.head(second)).toBeNull();
     expect((await row("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'product.image_remove' AND entity_id = ?", created.id))!.n).toBe(1);
     expect(await admin.must("admin.product.image.remove", { id: created.id })).toEqual({ removed: false });
 
@@ -593,7 +593,7 @@ describe("catalogue images and categories", () => {
     const o = await placed(grocery.branchId, [[variantId, 1]]);
     expect((await row("SELECT image_key FROM order_items WHERE order_id = ?", o.id))!.image_key).toBe(third);
     await admin.must("admin.product.image.remove", { id: created.id });
-    expect(await env.BUCKET.head(third)).not.toBeNull();
+    expect(await env.BUCKET!.head(third)).not.toBeNull();
   });
 
   it("a switched-off category is no longer offered as a shop filter", async () => {

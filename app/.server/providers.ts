@@ -1,7 +1,7 @@
 // Provider applications, profiles, listings, availability, public discovery and match eligibility.
 import { londonParts, londonToMs, milesBetween, normalisePostcode, parseMinutes, weekdayOfDate } from "~/shared/format";
 import { AppError, alertStaff, all, areaCovers, auditStmt, bad, conflict, forbidden, like, newId, notFound, one, page, parseJson, run, stmt, type Ctx } from "./core";
-import { discardUpload } from "./uploads";
+import { discardUpload, requireStorage } from "./uploads";
 
 // Postcodes -------------------------------------------------------------------
 export interface Geo { postcode: string; outward: string; lat: number | null; lng: number | null }
@@ -137,11 +137,12 @@ export async function removeDocument(ctx: Ctx, input: { id: string }) {
   if (!profile) throw notFound();
   if (profile.status === "suspended" || profile.status === "rejected") throw forbidden("Documents can't be changed while this application is closed.");
   if (profile.status !== "pending" && d.status !== "rejected") throw conflict("This document was part of an application that has already been reviewed. Add the new document and contact support if this one should be withdrawn.");
+  const bucket = requireStorage(ctx);
   // Claim the removal first so a concurrent staff decision and this request can't both win.
   const claimed = await run(ctx.db, "UPDATE documents SET removed_at = ? WHERE id = ? AND user_id = ? AND removed_at IS NULL AND status = ?", ctx.now, d.id, user.id, d.status);
   if (!claimed) throw conflict("This document was just reviewed. Refresh to see its status.");
   try {
-    await ctx.env.BUCKET.delete(d.upload_key);
+    await bucket.delete(d.upload_key);
   } catch (e) {
     // Nothing is reported as removed unless the file really is gone.
     await run(ctx.db, "UPDATE documents SET removed_at = NULL WHERE id = ?", d.id);
