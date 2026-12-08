@@ -143,7 +143,7 @@ export async function listApplications(ctx: Ctx, input: { kind: "provider" | "dr
     where.push(`(${nameCol} LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')`);
     args.push(like(input.q.slice(0, 80)), like(input.q.slice(0, 80)));
   }
-  const items = await all<{ user_id: string; name: string; email: string; status: string; submitted_at: number; docs_pending: number; extra: string | null }>(
+  const items = await all<{ user_id: string; name: string; email: string; status: string; submitted_at: number; docs_pending: number; extra: number | null }>(
     ctx.db,
     `SELECT p.user_id, ${nameCol} AS name, u.email, p.status, p.submitted_at,
       (SELECT COUNT(*) FROM documents d WHERE d.user_id = p.user_id AND d.context = '${input.kind}' AND d.status = 'submitted') AS docs_pending,
@@ -348,9 +348,9 @@ export async function staffListReviews(ctx: Ctx, input: { filter?: string | null
   requireCap(ctx, "reviews");
   const pg = page(input, 25);
   const where = input.filter === "reported" ? "WHERE r.reported_at IS NOT NULL AND r.moderated_by IS NULL" : input.filter === "hidden" ? "WHERE r.status = 'hidden'" : "";
-  const items = await all<{ id: string; rating: number; body: string | null; status: string; created_at: number; reported_at: number | null; report_reason: string | null; customer: string; provider: string; booking_id: string; ref: string }>(
+  const items = await all<{ id: string; rating: number; body: string | null; status: string; created_at: number; reported_at: number | null; report_reason: string | null; handled: number; customer: string; provider: string; booking_id: string; ref: string }>(
     ctx.db,
-    `SELECT r.id, r.rating, r.body, r.status, r.created_at, r.reported_at, r.report_reason, u.name AS customer, p.display_name AS provider, r.booking_id, b.ref
+    `SELECT r.id, r.rating, r.body, r.status, r.created_at, r.reported_at, r.report_reason, r.moderated_by IS NOT NULL AS handled, u.name AS customer, p.display_name AS provider, r.booking_id, b.ref
      FROM reviews r JOIN users u ON u.id = r.customer_id JOIN provider_profiles p ON p.user_id = r.provider_id JOIN bookings b ON b.id = r.booking_id ${where} ORDER BY r.reported_at IS NULL, r.created_at DESC LIMIT ? OFFSET ?`,
     pg.limit + 1, pg.offset);
   return { items: items.slice(0, pg.limit), page: pg.page, hasMore: items.length > pg.limit };
@@ -385,8 +385,10 @@ export async function adminSettings(ctx: Ctx) {
   };
 }
 
-export async function updateSetting(ctx: Ctx, input: { key: string; value: string | number | boolean | null; reason: string | null }) {
+export async function updateSetting(ctx: Ctx, input: { key: string; value: string | number | boolean | null; reason: string | null; unset?: boolean }) {
   if (!(input.key in SETTING_DEFS)) throw bad("Unknown setting.");
+  // Clearing a setting is always explicit: a blank field is a mistake, not an instruction to unset.
+  if (!input.unset && (input.value === null || input.value === "")) throw bad("Enter a value.", { value: "Required.", value_gbp: "Required." });
   const key = input.key as SettingKey;
   const def: SettingDef = SETTING_DEFS[key];
   let value: unknown = null;
@@ -412,6 +414,10 @@ export async function updateSetting(ctx: Ctx, input: { key: string; value: strin
     const r = await retailReadiness(ctx, settings, null, { ignoreLive: true });
     if (!r.ok) throw bad(`Shopping checkout can't be opened yet: ${r.blockers.join(" ")}`);
   }
+  // A policy gate can only be confirmed once the approved document is actually published.
+  for (const [slug, p] of Object.entries(POLICIES)) {
+    if (key === p.gate && value === true && !(await one(ctx.db, "SELECT 1 FROM policies WHERE slug = ? AND published = 1", slug))) throw bad(`Publish the "${p.title}" document before confirming this gate.`);
+  }
   if (key === "driver_settlement_enabled" && value === true && settings.driver_fee_pence == null) throw bad("Set the driver fee before enabling settlements.");
   if ((key.startsWith("gate_") || key.endsWith("_live") || def.group === "fees") && !input.reason) throw bad("Give a reason for this change — it is recorded in the audit log.", { reason: "Required." });
   const stmts = [
@@ -428,6 +434,34 @@ export async function updateSetting(ctx: Ctx, input: { key: string; value: strin
 }
 
 // Finance -------------------------------------------------------------------------
+// Policy documents ---------------------------------------------------------------------
+export const POLICIES = {
+  terms: { title: "Terms of service", gate: "gate_terms" },
+  privacy: { title: "Privacy notice", gate: "gate_privacy" },
+  cancellations: { title: "Cancellations and refunds", gate: "gate_consumer" },
+} as const;
+export type PolicySlug = keyof typeof POLICIES;
+
+/** Published policy documents (public). The text is whatever the founder approved and entered — nothing is generated. */
+export async function listPolicies(db: D1Database, includeDrafts = false) {
+  const rows = await all<{ slug: PolicySlug; body: string; published: number; updated_at: number }>(db, `SELECT slug, body, published, updated_at FROM policies ${includeDrafts ? "" : "WHERE published = 1"}`);
+  return (Object.keys(POLICIES) as PolicySlug[]).map((slug) => {
+    const row = rows.find((r) => r.slug === slug);
+    return { slug, title: POLICIES[slug].title, body: row?.body ?? null, published: row?.published === 1, updated_at: row?.updated_at ?? null };
+  });
+}
+
+export async function savePolicy(ctx: Ctx, input: { slug: PolicySlug; body: string; published: boolean }) {
+  const settings = await getSettings(ctx.db);
+  if (!input.published && settings[POLICIES[input.slug].gate]) throw bad("This document is relied on by a confirmed launch gate. Turn that gate off before unpublishing it.");
+  await ctx.db.batch([
+    stmt(ctx.db, "INSERT INTO policies (slug, body, published, updated_by, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET body = excluded.body, published = excluded.published, updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+      input.slug, input.body, input.published ? 1 : 0, ctx.user!.id, ctx.now),
+    auditStmt(ctx, input.published ? "policy.publish" : "policy.save_draft", "policy", input.slug, null, { length: input.body.length }),
+  ]);
+  return {};
+}
+
 export async function listLedger(ctx: Ctx, input: { type?: string | null; q?: string | null; page?: number | null }) {
   requireCap(ctx, "finance");
   const pg = page(input, 40);

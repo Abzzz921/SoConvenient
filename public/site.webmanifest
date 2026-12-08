@@ -1,0 +1,13 @@
+{
+  "name": "SoConvenient",
+  "short_name": "SoConvenient",
+  "description": "Book local services across the UK, or have your shopping bought in store and delivered.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf8f3",
+  "theme_color": "#faf8f3",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

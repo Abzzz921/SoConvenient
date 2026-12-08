@@ -67,7 +67,12 @@ const SERVICE_GATES = ["gate_terms", "gate_privacy", "gate_consumer", "gate_insu
 export async function setSetting(admin: Client, key: string, value: unknown) {
   await admin.must("admin.setting.update", { key, value, reason: "test configuration" });
 }
+/** Policy gates can only be confirmed once the corresponding document is published. */
+export async function publishPolicies(admin: Client) {
+  for (const slug of ["terms", "privacy", "cancellations"]) await admin.must("admin.policy.save", { slug, body: `Automated-test ${slug} document.`, published: true });
+}
 export async function openServices(admin: Client) {
+  await publishPolicies(admin);
   for (const g of SERVICE_GATES) await setSetting(admin, g, true);
   await setSetting(admin, "services_live", true);
 }

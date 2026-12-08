@@ -15,7 +15,8 @@
     "db:migrate:staging": "wrangler d1 migrations apply DB --remote --env staging",
     "db:migrate:production": "wrangler d1 migrations apply DB --remote --env production",
     "admin:create": "node scripts/create-admin.mjs",
-    "check": "npm run typecheck && npm run lint && npm run test && npm run build && wrangler deploy --dry-run"
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build && wrangler deploy --dry-run",
+    "e2e": "node --experimental-strip-types scripts/e2e.mjs"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.2.0",

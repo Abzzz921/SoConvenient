@@ -8,6 +8,7 @@
 //   npm run admin:create -- founder@example.com                 (local development database)
 //   npm run admin:create -- founder@example.com --env staging   (remote staging database)
 //   npm run admin:create -- founder@example.com --env production --url https://your-domain
+//   npm run admin:create -- tester@example.test --persist-to .e2e/state --config .e2e/wrangler.jsonc --url http://localhost:5199   (isolated E2E database)
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -23,6 +24,8 @@ const flag = (name) => {
 const email = (args.find((a) => !a.startsWith("--") && a.includes("@")) ?? "").trim().toLowerCase();
 const envName = flag("env");
 const minutes = Number(flag("minutes") ?? 60);
+const persistTo = flag("persist-to");
+const configPath = flag("config");
 const baseUrl = (flag("url") ?? (envName ? "" : "http://localhost:5173")).replace(/\/$/, "");
 
 if (!/^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email) || email.length > 200) {
@@ -48,7 +51,7 @@ const dir = mkdtempSync(join(tmpdir(), "soco-admin-"));
 const file = join(dir, "bootstrap.sql");
 writeFileSync(file, sql, { mode: 0o600 });
 const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
-const wranglerArgs = [wrangler, "d1", "execute", "DB", envName ? "--remote" : "--local", ...(envName ? ["--env", envName] : []), "--file", file, "--yes"];
+const wranglerArgs = [wrangler, "d1", "execute", "DB", envName ? "--remote" : "--local", ...(envName ? ["--env", envName] : []), "--file", file, "--yes", ...(persistTo && !envName ? ["--persist-to", persistTo] : []), ...(configPath ? ["-c", configPath] : [])];
 const result = spawnSync(process.execPath, wranglerArgs, { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8", cwd: fileURLToPath(new URL("..", import.meta.url)) });
 rmSync(dir, { recursive: true, force: true });
 if (result.status !== 0) {

@@ -292,8 +292,8 @@ export async function saveBranch(ctx: Ctx, input: BranchInput) {
   if (input.checkout_enabled && !input.published) throw bad("Publish the branch before opening it for orders.");
   const hours = JSON.stringify(input.hours);
   if (input.id) {
-    const changed = await run(ctx.db, "UPDATE branches SET retailer_id=?, name=?, address=?, postcode=?, lat=?, lng=?, hours=?, hours_source=?, hours_checked_at=?, published=?, checkout_enabled=?, updated_at=? WHERE id=?",
-      input.retailer_id, input.name, input.address, geo.postcode, geo.lat, geo.lng, hours, input.hours_source, recorded ? ctx.now : null, input.published ? 1 : 0, input.checkout_enabled ? 1 : 0, ctx.now, input.id);
+    const changed = await run(ctx.db, "UPDATE branches SET retailer_id=?, name=?, address=?, postcode=?, lat=?, lng=?, hours_checked_at = CASE WHEN hours = ? AND hours_source IS ? THEN hours_checked_at ELSE ? END, hours=?, hours_source=?, published=?, checkout_enabled=?, updated_at=? WHERE id=?",
+      input.retailer_id, input.name, input.address, geo.postcode, geo.lat, geo.lng, hours, input.hours_source, recorded ? ctx.now : null, hours, input.hours_source, input.published ? 1 : 0, input.checkout_enabled ? 1 : 0, ctx.now, input.id);
     if (!changed) throw notFound();
     await auditStmt(ctx, "branch.update", "branch", input.id, null, { published: input.published, checkout_enabled: input.checkout_enabled }).run();
     return { id: input.id };

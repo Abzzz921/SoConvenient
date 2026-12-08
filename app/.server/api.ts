@@ -18,7 +18,8 @@ const empty = (v: unknown) => v == null || (typeof v === "string" && v.trim() ==
 const s = (max = 200) => z.string({ error: "Required." }).trim().min(1, "Required.").max(max, `At most ${max} characters.`);
 const so = (max = 200) => z.preprocess((v) => (empty(v) ? null : v), z.string().trim().max(max, `At most ${max} characters.`).nullable()).default(null);
 const bool = z.preprocess((v) => v === true || v === "on" || v === "true" || v === "1" || v === 1, z.boolean());
-const int = (min: number, max: number) => z.coerce.number({ error: "Enter a number." }).int().min(min).max(max);
+// An empty value is never silently read as 0.
+const int = (min: number, max: number) => z.preprocess((v) => (empty(v) ? undefined : v), z.coerce.number({ error: "Enter a number." }).int().min(min).max(max));
 const into = (min: number, max: number) => z.preprocess((v) => (empty(v) ? null : v), z.coerce.number().int().min(min).max(max).nullable()).default(null);
 const gbp = z.any().refine((v) => parseGbp(v) != null, "Enter an amount in pounds, e.g. 12.50").transform((v) => parseGbp(v)!);
 const gbpo = z.any().refine((v) => empty(v) || parseGbp(v) != null, "Enter an amount in pounds, e.g. 12.50").transform((v) => (empty(v) ? null : parseGbp(v))).default(null);
@@ -142,7 +143,8 @@ def("admin.category.move", "taxonomy", z.object({ id, direction: z.enum(["up", "
 def("admin.listing.moderate", "catalogue", z.object({ id, action: z.enum(["suspend", "restore"]), note: reason }), (ctx, i) => admin.moderateListing(ctx, i));
 def("admin.review.moderate", "reviews", z.object({ id, action: z.enum(["hide", "publish", "dismiss"]), reason }), (ctx, i) => admin.moderateReview(ctx, i));
 def("admin.setting.update", "settings", z.object({ key: s(60), value: z.union([z.string().max(40), z.number(), z.boolean(), z.null()]).default(null), value_gbp: gbpo, unset: bool, reason: so(500) }), (ctx, i) =>
-  admin.updateSetting(ctx, { key: i.key, value: i.unset ? null : (i.value_gbp ?? i.value), reason: i.reason }));
+  admin.updateSetting(ctx, { key: i.key, value: i.unset ? null : (i.value_gbp ?? i.value), reason: i.reason, unset: i.unset }));
+def("admin.policy.save", "settings", z.object({ slug: z.enum(["terms", "privacy", "cancellations"]), body: s(60000), published: bool }), (ctx, i) => admin.savePolicy(ctx, i));
 def("admin.retailer.save", "catalogue", z.object({ id: ido, name: s(80), kind: z.enum(["grocery", "general"]), description: so(500), active: bool }), (ctx, i) => retail.saveRetailer(ctx, i));
 const dayHours = z.object({ open: z.string().max(5).optional(), close: z.string().max(5).optional(), closed: bool.optional() }).optional();
 def("admin.branch.save", "catalogue", z.object({ id: ido, retailer_id: id, name: s(100), address: s(250), postcode: s(10), hours: z.record(z.string(), dayHours).default({}), hours_source: so(300), published: bool, checkout_enabled: bool }), (ctx, i) =>

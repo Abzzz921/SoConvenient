@@ -1,5 +1,6 @@
 // R2 uploads. Public media (catalogue, listing and profile images) is served from /media/*.
 // Everything else is private and served from /files/* only after an access check.
+import { fileUrl } from "~/shared/format";
 import { AppError, all, bad, can, forbidden, notFound, one, randomToken, rateLimit, run, type Ctx } from "./core";
 
 type Kind = "image" | "image_or_pdf";
@@ -57,7 +58,7 @@ export async function handleUpload(ctx: Ctx, request: Request): Promise<{ key: s
   return { key, url: fileUrl(key), filename };
 }
 
-export const fileUrl = (key: string) => (key.startsWith("public/") ? `/media/${key.slice(7)}` : `/files/${key.slice(8)}`);
+export { fileUrl };
 
 interface UploadRow { key: string; user_id: string; purpose: string; visibility: string; content_type: string; filename: string | null; entity_type: string | null; entity_id: string | null }
 

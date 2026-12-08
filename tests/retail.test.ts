@@ -1,8 +1,9 @@
+import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { expireStaleOrders, getOrder, driverWorkspace } from "../app/.server/orders";
 import { checkoutQuote, getBranch, getCart, listStores } from "../app/.server/retail";
 import { stripeDouble } from "./stripe-double";
-import { type Client, addAddress, completeCheckout, row, rows, setSetting, signUp, staff, uniq } from "./helpers";
+import { type Client, addAddress, completeCheckout, publishPolicies, row, rows, setSetting, signUp, staff, uniq } from "./helpers";
 
 let admin: Client;
 let grocery: { branchId: string; slug: string };
@@ -72,7 +73,11 @@ describe("launch gates and configuration", () => {
     expect(attempt.status).toBe(503);
     expect((await checkoutQuote(await admin.ctx(), grocery.branchId)).blockers.length).toBeGreaterThan(3); // staff see exactly what is missing
 
+    expect((await admin.call("admin.setting.update", { key: "gate_terms", value: true, reason: "no document yet" })).status).toBe(400); // the terms must actually be published first
+    await publishPolicies(admin);
+    expect((await admin.call("admin.policy.save", { slug: "terms", body: "x", published: true })).ok).toBe(true);
     for (const g of ["gate_terms", "gate_privacy", "gate_consumer", "gate_insurance", "gate_tax", "gate_retail_model"]) await setSetting(admin, g, true);
+    expect((await admin.call("admin.policy.save", { slug: "terms", body: "x", published: false })).status).toBe(400); // can't pull a document a confirmed gate relies on
     const early = await admin.call("admin.setting.update", { key: "retail_live", value: true, reason: "too early" });
     expect(early.status).toBe(400);
     expect(early.error?.message).toContain("coverage");
@@ -444,5 +449,38 @@ describe("retail refunds and settlements", () => {
     expect((await b.customer.call("order.place", { branch_id: grocery.branchId, address_id: b.addressId, slot: slotOf(b.quote), substitution_pref: "ask", consent: true, expected_total_pence: b.quote.totalPence })).status).toBe(503);
     await setSetting(admin, "retail_paused", false);
     expect((await b.customer.call("order.place", { branch_id: grocery.branchId, address_id: b.addressId, slot: slotOf(b.quote), substitution_pref: "ask", consent: true, expected_total_pence: b.quote.totalPence })).ok).toBe(true);
+  });
+});
+
+describe("regressions", () => {
+  it("cancelling after the shopping is bought refunds the customer and still records the real cost", async () => {
+    const rice = await product(grocery.branchId, "Rice", "10");
+    const o = await shopping(grocery.branchId, [[rice, 2]]);
+    for (const itemId of o.itemIds) await o.driver.must("driver.itemFound", { item_id: itemId });
+    await o.driver.must("driver.purchased", { order_id: o.id, receipt_gbp: "20.00" });
+    await admin.must("admin.order.cancel", { order_id: o.id, reason: "Customer unreachable at the address" });
+    expect(await order(o.id)).toMatchObject({ status: "cancelled", payment_status: "refunded", refunded_pence: 2899 });
+    const ledger = Object.fromEntries((await rows<{ type: string; amount_pence: number }>("SELECT type, amount_pence FROM ledger WHERE entity_id = ?", o.id)).map((l) => [l.type, l.amount_pence]));
+    expect(ledger).toEqual({ payment: 2899, refund: -2899, receipt_cost: -2000 });
+    // The shopper paid at the till, so they are owed the receipt; no delivery fee is recorded for an undelivered order.
+    expect(await rows("SELECT type, amount_pence, status FROM driver_earnings WHERE order_id = ?", o.id)).toEqual([{ type: "reimbursement", amount_pence: 2000, status: "recorded" }]);
+  });
+
+  it("a shopper whose checks have lapsed keeps their history and earnings but is offered nothing new", async () => {
+    const oats = await product(grocery.branchId, "Oats", "2");
+    const o = await shopping(grocery.branchId, [[oats, 1]]);
+    for (const itemId of o.itemIds) await o.driver.must("driver.itemFound", { item_id: itemId });
+    await o.driver.must("driver.purchased", { order_id: o.id, receipt_gbp: "2.00" });
+    await o.driver.must("driver.enRoute", { order_id: o.id });
+    await o.driver.must("driver.delivered", { order_id: o.id, note: "Handed over" });
+    const waiting = await placed(grocery.branchId, [[oats, 1]]);
+    await env.DB.prepare("UPDATE driver_profiles SET checks_expire_at = ? WHERE user_id = ?").bind(Date.now() - 1000, o.driver.userId).run();
+    const ws = await driverWorkspace(await o.driver.ctx());
+    if (ws.profile === null) throw new Error("profile missing");
+    expect(ws.eligible).toBe(false);
+    expect(ws.queue).toEqual([]);
+    expect(ws.history.map((h) => h.id)).toContain(o.id);
+    expect(ws.earnings.map((e) => e.type)).toContain("reimbursement");
+    expect((await o.driver.call("driver.accept", { order_id: waiting.id })).status).toBe(403);
   });
 });

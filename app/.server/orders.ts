@@ -414,6 +414,15 @@ async function doCancelOrder(ctx: Ctx, o: OrderRow, reason: string, from: string
     eventStmt(ctx, "order", o.id, "cancelled", reason),
     ...others.map((id) => notifyStmt(ctx, id, "Order cancelled", `Order ${o.ref} was cancelled: ${reason}`, id === o.customer_id ? `/account/orders/${o.id}` : "/driver")),
   ]);
+  // Goods already bought are a real cost even though the order never completes: record it, and what an external shopper is owed.
+  if (o.receipt_pence && o.driver_id && ["purchased", "en_route"].includes(o.status)) {
+    const driver = await one<{ is_staff_shopper: number }>(ctx.db, "SELECT is_staff_shopper FROM driver_profiles WHERE user_id = ?", o.driver_id);
+    const external = driver?.is_staff_shopper !== 1;
+    await ctx.db.batch([
+      ledgerStmt(ctx, `receipt_cost:${o.id}`, "receipt_cost", "order", o.id, -o.receipt_pence, null, external ? "Order cancelled after purchase — paid by driver, reimbursement owed" : "Order cancelled after purchase — paid by SoConvenient staff"),
+      ...(external ? [stmt(ctx.db, "INSERT OR IGNORE INTO driver_earnings (id, driver_id, order_id, type, amount_pence, created_at) VALUES (?,?,?,'reimbursement',?,?)", newId("ern"), o.driver_id, o.id, o.receipt_pence, ctx.now)] : []),
+    ]);
+  }
   if (netPaid(o) > 0) await refundEntity(ctx, "order", o.id, netPaid(o), `Order cancelled: ${reason}`, `cancel:${o.id}`, ctx.user?.id ?? null);
 }
 
@@ -527,7 +536,7 @@ export async function listCustomerOrders(ctx: Ctx, input: { page?: number | null
 
 const ORDER_CARD = `o.id, o.ref, o.status, o.slot_date, o.slot_start_min, o.slot_end_min, b.name AS branch, b.postcode AS branch_postcode, o.addr_city || ', ' || o.addr_outward AS area,
   (SELECT COALESCE(SUM(i.ordered_qty), 0) FROM order_items i WHERE i.order_id = o.id) AS item_count`;
-interface OrderCard { id: string; ref: string; status: string; slot_date: string; slot_start_min: number; slot_end_min: number; branch: string; branch_postcode: string; area: string; item_count: number }
+export interface OrderCard { id: string; ref: string; status: string; slot_date: string; slot_start_min: number; slot_end_min: number; branch: string; branch_postcode: string; area: string; item_count: number }
 
 export async function driverWorkspace(ctx: Ctx) {
   const user = ctx.user!;
@@ -536,20 +545,23 @@ export async function driverWorkspace(ctx: Ctx) {
   const documents = await all<{ id: string; kind: string; status: string; expires_at: number | null; note: string | null; created_at: number; upload_key: string; filename: string | null }>(
     ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = 'driver' ORDER BY d.created_at DESC", user.id);
   const base = { profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, documents, now: ctx.now };
-  const eligible = await eligibleDriver(ctx, user.id);
-  if (!eligible) return { ...base, eligible: false as const };
-  await expireStaleOrders(ctx);
+  const eligible = Boolean(await eligibleDriver(ctx, user.id));
+  if (eligible) await expireStaleOrders(ctx);
   const settings = await getSettings(ctx.db);
+  // Work already taken on, history and earnings stay visible whatever the account's current eligibility;
+  // only new work (offers and the open queue) depends on it.
   const [offers, queue, active, history, earnings] = await Promise.all([
-    all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM order_offers oo JOIN orders o ON o.id = oo.order_id JOIN branches b ON b.id = o.branch_id WHERE oo.driver_id = ? AND oo.status = 'offered' AND o.status = 'placed' AND o.driver_id IS NULL ORDER BY o.slot_date, o.slot_start_min`, user.id),
-    profile.available
+    eligible
+      ? all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM order_offers oo JOIN orders o ON o.id = oo.order_id JOIN branches b ON b.id = o.branch_id WHERE oo.driver_id = ? AND oo.status = 'offered' AND o.status = 'placed' AND o.driver_id IS NULL ORDER BY o.slot_date, o.slot_start_min`, user.id)
+      : [],
+    eligible && profile.available
       ? all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.status = 'placed' AND o.driver_id IS NULL AND NOT EXISTS (SELECT 1 FROM order_offers oo WHERE oo.order_id = o.id AND oo.driver_id = ? AND oo.status IN ('offered','declined')) ORDER BY o.slot_date, o.slot_start_min LIMIT 50`, user.id)
       : [],
     all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.driver_id = ? AND o.status IN ('assigned','shopping','awaiting_substitution','purchased','en_route') ORDER BY o.slot_date, o.slot_start_min`, user.id),
     all<OrderCard & { delivered_at: number | null; receipt_pence: number | null }>(ctx.db, `SELECT ${ORDER_CARD}, o.delivered_at, o.receipt_pence FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.driver_id = ? AND o.status IN ('delivered','cancelled') ORDER BY o.created_at DESC LIMIT 100`, user.id),
     all<{ id: string; type: string; amount_pence: number; status: string; settlement_ref: string | null; settled_at: number | null; created_at: number; ref: string }>(ctx.db, "SELECT e.id, e.type, e.amount_pence, e.status, e.settlement_ref, e.settled_at, e.created_at, o.ref FROM driver_earnings e JOIN orders o ON o.id = e.order_id WHERE e.driver_id = ? ORDER BY e.created_at DESC LIMIT 200", user.id),
   ]);
-  return { ...base, eligible: true as const, offers, queue, active, history, earnings, feeConfigured: settings.driver_fee_pence != null, settlementEnabled: settings.driver_settlement_enabled };
+  return { ...base, eligible, offers, queue, active, history, earnings, feeConfigured: settings.driver_fee_pence != null, settlementEnabled: settings.driver_settlement_enabled };
 }
 
 export async function staffListOrders(ctx: Ctx, input: { status?: string | null; q?: string | null; page?: number | null }) {

@@ -408,3 +408,34 @@ describe("cancellations, refunds and disputes", () => {
     expect(transfersTo(acct).map((t) => t.amount)).toEqual([4500]);
   });
 });
+
+describe("regressions", () => {
+  it("a second review of the same booking refunds real money again, never just the figures", async () => {
+    const { customer, id, session } = await paid({ price: "100" });
+    const refundedAtStripe = () => stripeDouble.intents.get(session.payment_intent!)!.refunded;
+    await customer.must("booking.dispute", { booking_id: id, reason: "Arrived two hours late." });
+    await admin.must("admin.booking.resolve", { booking_id: id, outcome: "resume", refund_gbp: "20", reason: "Goodwill for lateness" });
+    expect(refundedAtStripe()).toBe(2000);
+    expect(await row("SELECT status, total_pence, refunded_pence FROM bookings WHERE id = ?", id)).toEqual({ status: "confirmed", total_pence: 8000, refunded_pence: 2000 });
+
+    await customer.must("booking.dispute", { booking_id: id, reason: "And then left early." });
+    await admin.must("admin.booking.resolve", { booking_id: id, outcome: "resume", refund_gbp: "10", reason: "Second goodwill refund" });
+    expect(refundedAtStripe()).toBe(3000); // the second refund moved money too
+    expect(await row("SELECT status, total_pence, refunded_pence FROM bookings WHERE id = ?", id)).toEqual({ status: "confirmed", total_pence: 7000, refunded_pence: 3000 });
+  });
+
+  it("a blank number is rejected rather than read as zero", async () => {
+    const p = await provider(admin);
+    const res = await p.client.call("provider.block.add", { start_at: "", end_at: Date.now() + 86_400_000 });
+    expect(res.status).toBe(422);
+    expect(await row("SELECT 1 AS x FROM provider_blocks WHERE provider_id = ?", p.client.userId)).toBeNull();
+  });
+
+  it("a setting is only cleared when that is asked for explicitly", async () => {
+    await setSetting(admin, "grocery_min_pence", 1500);
+    expect((await admin.call("admin.setting.update", { key: "grocery_min_pence", value_gbp: "", reason: "slip of the hand" })).status).toBe(400);
+    expect((await row("SELECT value FROM settings WHERE key = 'grocery_min_pence'"))!.value).toBe("1500");
+    await admin.must("admin.setting.update", { key: "grocery_min_pence", unset: true, reason: "No minimum for now" });
+    expect((await row("SELECT value FROM settings WHERE key = 'grocery_min_pence'"))?.value ?? null).toBeNull();
+  });
+});

@@ -515,7 +515,8 @@ export async function staffResolveDispute(ctx: Ctx, input: { booking_id: string;
   const to = input.outcome === "complete" ? "completed" : (b.status_before_dispute ?? "confirmed");
   const changed = await run(ctx.db, "UPDATE bookings SET status = ?, status_before_dispute = NULL, completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE completed_at END WHERE id = ? AND status = 'disputed'", to, to, ctx.now, b.id);
   if (!changed) throw conflict("This booking was updated elsewhere.");
-  const refunded = refund > 0 ? (await refundEntity(ctx, "booking", b.id, refund, input.reason, `dispute:${b.id}`, ctx.user!.id)).refundedPence : 0;
+  // The status change above admits one caller per review, so the key only has to be unique per review of this booking.
+  const refunded = refund > 0 ? (await refundEntity(ctx, "booking", b.id, refund, input.reason, `dispute:${b.id}:${ctx.now}`, ctx.user!.id)).refundedPence : 0;
   await ctx.db.batch([
     ...(refunded > 0 ? await reduceTotalStmts(ctx, b, refunded, input.reason) : []),
     eventStmt(ctx, "booking", b.id, "dispute_resolved", input.reason),

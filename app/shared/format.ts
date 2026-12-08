@@ -159,3 +159,6 @@ export const PAYMENT_STATUS: Record<string, string> = {
 export function label(s: string): string {
   return s.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
+
+/** Public URL for a stored upload key: public media under /media, access-checked files under /files. */
+export const fileUrl = (key: string) => (key.startsWith("public/") ? `/media/${key.slice(7)}` : `/files/${key.slice(8)}`);

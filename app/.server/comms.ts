@@ -1,5 +1,6 @@
 // Addresses, messaging, notifications, support cases, custom requests and live location.
 import { AppError, all, auditStmt, bad, can, conflict, eventStmt, like, newId, newRef, notFound, notifyStmt, one, page, rateLimit, run, stmt, type Ctx, requireCap } from "./core";
+import { sendEmail } from "./email";
 import { lookupPostcode } from "./providers";
 
 // Addresses -------------------------------------------------------------------
@@ -92,6 +93,16 @@ export async function sendMessage(ctx: Ctx, input: { type: ThreadType; id: strin
     ...(input.type === "case" ? [stmt(ctx.db, "UPDATE support_cases SET updated_at = ?, status = CASE WHEN status = 'resolved' THEN status WHEN ? = 'staff' THEN 'pending' ELSE 'open' END WHERE id = ?", ctx.now, access.role, input.id)] : []),
     ...(input.type === "request" ? [stmt(ctx.db, "UPDATE custom_requests SET updated_at = ? WHERE id = ?", ctx.now, input.id)] : []),
   ]);
+  // Someone who wrote in without an account has no inbox here, so a staff reply reaches them by email or not at all.
+  // The outcome is reported truthfully so staff know whether the reply was delivered.
+  if (input.type === "case" && access.role === "staff") {
+    const guest = await one<{ ref: string; subject: string; contact_email: string | null }>(ctx.db, "SELECT ref, subject, contact_email FROM support_cases WHERE id = ? AND user_id IS NULL", input.id);
+    if (guest) {
+      if (!guest.contact_email) return { emailed: false, emailReason: "No contact email was recorded for this case." };
+      const res = await sendEmail(ctx, guest.contact_email, `Re: ${guest.subject} [${guest.ref}]`, `${input.body}\n\n— SoConvenient support\nCase reference ${guest.ref}. To reply, contact us at ${ctx.origin}/support and quote this reference.`);
+      return { emailed: res.sent, emailReason: res.reason ?? null };
+    }
+  }
   return {};
 }
 

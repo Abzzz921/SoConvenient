@@ -57,6 +57,15 @@ CREATE TABLE settings (
   updated_at INTEGER
 );
 
+-- Founder-approved policy documents shown publicly. Empty at launch: nothing is invented.
+CREATE TABLE policies (
+  slug TEXT PRIMARY KEY CHECK (slug IN ('terms','privacy','cancellations')),
+  body TEXT NOT NULL,
+  published INTEGER NOT NULL DEFAULT 0,
+  updated_by TEXT REFERENCES users(id),
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE audit_log (
   id TEXT PRIMARY KEY,
   actor_id TEXT REFERENCES users(id),
