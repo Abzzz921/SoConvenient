@@ -108,6 +108,28 @@ yourself when you are ready. Use `staging` first, then repeat with `production`.
 For production use `soconvenient-production`, `PASTE_PRODUCTION_D1_DATABASE_ID`, `--env production`,
 `npm run db:migrate:production` and `$env:CLOUDFLARE_ENV = "production"`. Use live Stripe keys only in production.
 
+The environment is chosen when building (`CLOUDFLARE_ENV`), not when deploying: run `npx wrangler deploy` without `--env`.
+
+### Deploying from GitHub (Workers Builds)
+
+Instead of step 6, Cloudflare can build and deploy on every push. Do steps 1–5 first, and commit the database ID
+you pasted into `wrangler.jsonc` (an ID is not a secret).
+
+1. Cloudflare dashboard → Workers & Pages → Create → Import a repository → choose this repository.
+2. Settings → Build:
+   - Build command: `npm run build`
+   - Deploy command: `npx wrangler deploy`
+   - Build variables: `CLOUDFLARE_ENV` = `staging` (Node 22 is picked up from `.node-version`)
+   - Non-production branch builds: off, so other branches never deploy against the staging database
+3. Production branch: `main` for the staging Worker. For production, import the repository a second time with
+   `CLOUDFLARE_ENV` = `production` and a separate branch (for example `production`) that you push to only when releasing.
+
+Builds do not change the database. Apply new migrations yourself before pushing code that needs them
+(`npm run db:migrate:staging` / `npm run db:migrate:production`); migrations only add, so this order is safe.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm run check` on every push and pull request. It needs no secrets
+and deploys nothing.
+
 ### Stripe
 
 - Enable Connect (Express accounts) on the Stripe account. Staging uses test-mode keys.
