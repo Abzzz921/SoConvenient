@@ -1,8 +1,9 @@
 import { Form, Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { ctxOf } from "~/.server/load";
 import { listCategories, searchListings } from "~/.server/providers";
+import { CategoryTile } from "~/components/art";
 import { ListingCard } from "~/components/cards";
-import { CategoryIcon, Icon } from "~/components/icons";
+import { Icon } from "~/components/icons";
 import { pageTitle, useRoot } from "~/components/shell";
 import { Empty } from "~/components/ui";
 
@@ -37,16 +38,9 @@ export default function Services() {
           {!servicesOpen && <p className="small muted">Service bookings haven't opened yet. You can browse providers now.</p>}
         </header>
 
-        <section className="stack">
-          <div className="sec-head"><h2>Categories</h2><Link className="link" to="/book">Match me with a provider</Link></div>
-          <div className="catlist">
-            {categories.map((c) => (
-              <Link key={c.slug} className="cat" to={`/services/${c.slug}`}>
-                <span className="ico"><CategoryIcon name={c.icon} /></span>
-                <span className="grow">{c.name}{c.description && <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.description}</small>}</span>
-              </Link>
-            ))}
-          </div>
+        <section className="stack stack-l">
+          <div className="sec-head bare"><h2>Browse by category</h2><Link className="link" to="/book">Match me with a provider</Link></div>
+          <div className="tiles">{categories.map((c) => <CategoryTile key={c.slug} c={c} />)}</div>
         </section>
 
         <section className="stack stack-l">

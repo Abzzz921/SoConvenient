@@ -72,12 +72,12 @@ function AccountMenu({ user }: { user: NonNullable<RootData["user"]> }) {
 export function SiteHeader() {
   const { user, cart, unread } = useRoot();
   return (
-    <header className="site-header">
+    <header className="site-header on-dark">
       <div className="wrap bar">
         <Logo />
         <nav className="main-nav" aria-label="Main">
           <NavLink to="/services">Services</NavLink>
-          <NavLink to="/shop">Shop</NavLink>
+          <NavLink to="/shop">Shopping</NavLink>
           <NavLink to="/request">Request anything</NavLink>
         </nav>
         <Form className="header-search" action="/search" method="get" role="search">
@@ -87,16 +87,15 @@ export function SiteHeader() {
           </div>
         </Form>
         <div className="header-tools">
-          <Link className="tool only-mobile" to="/search" aria-label="Search"><Icon name="search" /></Link>
           {user && (
             <Link className="tool" to="/account/notifications" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}>
               <Icon name="bell" />{unread > 0 && <span className="count">{unread > 99 ? "99+" : unread}</span>}
             </Link>
           )}
-          <Link className="tool only-desktop" to="/basket" aria-label={cart ? `Basket, ${cart} items` : "Basket"}>
+          <Link className="tool" to="/basket" aria-label={cart ? `Basket, ${cart} items` : "Basket"}>
             <Icon name="basket" />{cart > 0 && <span className="count">{cart}</span>}
           </Link>
-          {user ? <AccountMenu user={user} /> : <Link className="btn btn-secondary btn-s" to="/signin">Sign in</Link>}
+          {user ? <AccountMenu user={user} /> : <Link className="btn btn-light btn-s" to="/signin">Sign in</Link>}
         </div>
       </div>
     </header>
@@ -104,12 +103,12 @@ export function SiteHeader() {
 }
 
 export function TabBar() {
-  const { user, cart } = useRoot();
+  const { user } = useRoot();
   const tabs: { to: string; label: string; icon: IconName; end?: boolean; count?: number }[] = [
     { to: "/", label: "Home", icon: "home", end: true },
     { to: "/services", label: "Services", icon: "wrench" },
+    { to: "/search", label: "Search", icon: "search" },
     { to: "/shop", label: "Shop", icon: "bag" },
-    { to: "/basket", label: "Basket", icon: "basket", count: cart },
     { to: user ? "/account" : "/signin", label: user ? "Account" : "Sign in", icon: "user" },
   ];
   return (
@@ -135,7 +134,8 @@ export function SiteFooter() {
             <h4>Explore</h4>
             <ul>
               <li><Link to="/services">Services</Link></li>
-              <li><Link to="/shop">Shop and delivery</Link></li>
+              <li><Link to="/book">Match me with a provider</Link></li>
+              <li><Link to="/shop">Shopping and delivery</Link></li>
               <li><Link to="/request">Request anything</Link></li>
               <li><Link to="/search">Search</Link></li>
             </ul>
@@ -150,7 +150,7 @@ export function SiteFooter() {
           <div>
             <h4>Help</h4>
             <ul>
-              <li><Link to="/about">How pricing works</Link></li>
+              <li><Link to="/about">How SoConvenient works</Link></li>
               <li><Link to="/support">Support</Link></li>
               <li><Link to="/policies">Policies</Link></li>
               <li><Link to={user ? "/account" : "/signin"}>{user ? "Your account" : "Sign in"}</Link></li>

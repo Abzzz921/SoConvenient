@@ -1,6 +1,6 @@
 import { Form, Link, useLoaderData, useSearchParams, type LoaderFunctionArgs } from "react-router";
 import { ctxOf, pageParam, param, q } from "~/.server/load";
-import { searchListings } from "~/.server/providers";
+import { listCategories, searchListings } from "~/.server/providers";
 import { searchProducts } from "~/.server/retail";
 import { ListingCard, ProductTile } from "~/components/cards";
 import { Icon } from "~/components/icons";
@@ -12,19 +12,26 @@ export async function loader(args: LoaderFunctionArgs) {
   const url = new URL(args.request.url);
   const term = param(url, "q");
   const postcode = param(url, "postcode");
-  const [services, products] = await Promise.all([
+  const [services, products, all] = await Promise.all([
     q(searchListings(ctx, { q: term, postcode, page: pageParam(url) })),
     term && term.length >= 2 ? searchProducts(ctx, term) : [],
+    term && term.length >= 2 ? listCategories(ctx.db, "service") : [],
   ]);
-  return { term, postcode, services, products };
+  // "plumber" should find Plumbing: compare word stems against category names and descriptions.
+  const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const stems = words(term ?? "").filter((w) => w.length >= 3).map((w) => (w.length > 5 ? w.slice(0, Math.max(4, w.length - 3)) : w));
+  const categories = stems.length === 0 ? [] : all
+    .filter((c) => { const hay = words(`${c.name} ${c.description ?? ""}`); return stems.every((s) => hay.some((h) => (s.length > 3 ? h.startsWith(s) : h === s))); })
+    .slice(0, 8).map((c) => ({ slug: c.slug, name: c.name }));
+  return { term, postcode, services, products, categories };
 }
 
 export const meta = () => [...pageTitle("Search"), { name: "robots", content: "noindex" }];
 
 export default function Search() {
-  const { term, postcode, services, products } = useLoaderData<typeof loader>();
+  const { term, postcode, services, products, categories } = useLoaderData<typeof loader>();
   const [sp] = useSearchParams();
-  const nothing = services.items.length === 0 && products.length === 0;
+  const nothing = services.items.length === 0 && products.length === 0 && categories.length === 0;
   return (
     <div className="wrap section-tight">
       <div className="stack stack-l">
@@ -43,6 +50,12 @@ export default function Search() {
           </Empty>
         ) : (
           <div className="stack stack-xl">
+            {categories.length > 0 && (
+              <section className="stack">
+                <div className="sec-head"><h2>Categories</h2></div>
+                <nav className="chips" aria-label="Matching categories">{categories.map((c) => <Link key={c.slug} className="chip" to={`/services/${c.slug}`}>{c.name}</Link>)}</nav>
+              </section>
+            )}
             <section className="stack">
               <div className="sec-head"><h2>Services</h2><span className="muted small">{services.total} {services.total === 1 ? "result" : "results"}{postcode && services.areaUnderstood ? ` covering ${postcode.toUpperCase()}` : ""}</span></div>
               {services.items.length > 0 ? <div className="lrows">{services.items.map((l) => <ListingCard key={l.id} l={l} />)}</div> : <p className="muted">No services match.</p>}

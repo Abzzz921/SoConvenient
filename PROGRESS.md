@@ -6,7 +6,7 @@ Concise checkpoints so work can resume without repeating completed tasks. Setup 
 - Stack: React Router 7 (SSR) + Cloudflare Workers, D1, R2, one-minute cron, Stripe Connect (separate charges and transfers), custom auth (PBKDF2 + hashed session tokens), Resend for email (fail-closed when unset).
 - Migrations `0001_schema` → `0004_alerts_and_archive`. A fresh database holds only the taxonomy (154 categories) and 13 retailer names, all inactive. No operational rows.
 - All four areas built and wired to the backend: customer site, provider portal, shopper/driver portal, admin dashboard. Every mutation goes through `POST /api/<action>`.
-- Design pass complete: one typeface (Hanken Grotesk), evergreen `#0e5a43`, hairline rules, underline tabs, dot + word statuses, original doorstep illustration and icon set. No shadows, gradients, entrance animations, eyebrow labels, pill clutter or marketing filler. Portals use dense rows/tables and one primary action per section.
+- Design (8 Dec 2026 redesign): service-first, black/white/charcoal, no brand hue. System font (San Francisco on Apple, Inter elsewhere), black header bar on every area, pill buttons, hairline panels. Home: black hero with search, five photographed categories, photo tiles, assurances, shopping as a secondary section. Category pages carry a photo banner; `/services` is a photo grid; search also returns matching categories (stem match, so "plumber" finds Plumbing). 23 Unsplash-licensed photographs in `public/img/`, credited in `ASSETS.md`.
 - Spec gaps closed since the previous checkpoint: listing/product/avatar photo removal, document withdrawal, driver profile editing + coverage areas, payout hold/release, category delete, finance exceptions (failed transfers, mismatches, unrefunded cancellations), refunds on cancelled records, search price/date filters, transaction alert emails, staff alerts, support case assignment, private-file view audit, expired-document enforcement, optional completion auto-confirm (off until set), stale-request expiry, listing archive/restore.
 
 ## Verified
@@ -33,6 +33,7 @@ Concise checkpoints so work can resume without repeating completed tasks. Setup 
 - `compatibility_date` is pinned to what the installed `workerd` supports (2026-08-01).
 - Invariant: a partial refund also lowers the agreed total, so `due = total − (paid − refunded)`.
 - A failed Stripe refund is never retried under the same key; staff re-issue after checking Finance → Exceptions.
+- `.stack`, `.row` and `.grid` each set their own `--gap`; a nested one no longer inherits its parent's.
 - Use Write/Edit or a script file for code containing backslashes or apostrophes; shell heredocs/`node -e` mangle them.
 - API validation errors return 422.
 - `.e2e/` holds only synthetic test records (git-ignored). Wipe with `npm run e2e -- --reset` or delete the folder.

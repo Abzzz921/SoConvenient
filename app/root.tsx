@@ -28,8 +28,8 @@ export const meta = ({ error }: { error?: unknown }) => error ? [
   { title: `${isRouteErrorResponse(error) && error.status === 404 ? "Page not found" : "Something went wrong"} · SoConvenient` },
   { name: "robots", content: "noindex" },
 ] : [
-  { title: "SoConvenient — local services and shopping, sorted" },
-  { name: "description", content: "Book a local service provider anywhere in the UK, or have your shopping bought and delivered from stores around Dagenham." },
+  { title: "SoConvenient — local services, booked on demand" },
+  { name: "description", content: "Book approved local professionals across the UK: trades, cleaning, beauty, automotive, professional services and more. Shopping bought in store and delivered, too." },
 ];
 
 export const links = () => [
@@ -47,7 +47,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="theme-color" content="#ffffff" />
+        <meta name="theme-color" content="#000000" />
         {PRIVATE.test(pathname) && <meta name="robots" content="noindex, nofollow" />}
         <Meta />
         <Links />

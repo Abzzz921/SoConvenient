@@ -1,6 +1,7 @@
 import { Form, Link, data, useLoaderData, useSearchParams, type LoaderFunctionArgs } from "react-router";
 import { ctxOf, pageParam, param, q } from "~/.server/load";
 import { listCategories, searchListings } from "~/.server/providers";
+import { Photo, hasPhoto } from "~/components/art";
 import { ListingCard } from "~/components/cards";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
@@ -35,15 +36,19 @@ export default function ServiceCategory() {
   const { category, parent, children, results, today } = useLoaderData<typeof loader>();
   const [sp] = useSearchParams();
   const filtered = ["q", "postcode", "pricing", "max_price", "on", "urgent", "online"].some((k) => sp.get(k));
+  const photo = [category.slug, parent?.slug].find(hasPhoto);
+  const title = (
+    <div className="row between" style={{ alignItems: "flex-end" }}>
+      <div className="stack stack-s"><h1>{category.name}</h1>{category.description && <p className="lede">{category.description}</p>}</div>
+      {category.bookings_enabled && <Link className={photo ? "btn btn-light" : "btn"} to={`/book?category=${category.id}`}>Match me with a provider</Link>}
+    </div>
+  );
   return (
     <div className="wrap section-tight">
       <div className="stack stack-l">
         <header className="stack">
           <Link className="back" to={parent ? `/services/${parent.slug}` : "/services"}><Icon name="arrow-left" size={16} />{parent ? parent.name : "All services"}</Link>
-          <div className="row between top">
-            <div className="stack stack-s"><h1>{category.name}</h1>{category.description && <p className="lede">{category.description}</p>}</div>
-            {category.bookings_enabled && <Link className="btn" to={`/book?category=${category.id}`}>Match me with a provider</Link>}
-          </div>
+          {photo ? <div className="cat-hero on-dark"><Photo slug={photo} sizes="(min-width: 1200px) 1112px, 92vw" eager />{title}</div> : title}
           {category.regulated && <p className="small muted">Providers are approved for this category only after our team has checked their evidence{category.required_checks ? `: ${category.required_checks}` : ""}.</p>}
           {!category.bookings_enabled && <Notice tone="warn">Bookings in this category aren't open at the moment.</Notice>}
           {children.length > 0 && <nav className="chips" aria-label="Subcategories">{children.map((c) => <Link key={c.slug} className="chip" to={`/services/${c.slug}`}>{c.name}</Link>)}</nav>}
