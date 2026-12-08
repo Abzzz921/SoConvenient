@@ -2,7 +2,7 @@ import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { staffListCases } from "~/.server/comms";
 import { pageParam, param, q, staffCtx } from "~/.server/load";
 import { pageTitle } from "~/components/shell";
-import { Badge, Empty, FilterTabs, PageHead, Pager, SearchForm, StatusBadge } from "~/components/ui";
+import { Empty, FilterTabs, PageHead, Pager, SearchForm, StatusBadge } from "~/components/ui";
 import { ago } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -23,7 +23,7 @@ export default function AdminSupport() {
   const d = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Support" sub="Cases opened by customers, providers, shoppers and visitors. Unresolved cases are listed first, most recently active at the top." />
+      <PageHead title="Support" sub="Unresolved cases first, most recently active at the top." />
       <div className="row between">
         <FilterTabs param="status" keep={["q"]} options={[
           { value: "", label: "All" },
@@ -35,9 +35,9 @@ export default function AdminSupport() {
         <SearchForm placeholder="Search reference, subject or email" keep={["status"]} />
       </div>
       {d.items.length === 0 ? (
-        d.status === "mine" ? <Empty icon="check" title="Nothing assigned to you">Unresolved cases you take on appear here.</Empty>
-          : d.filtered ? <Empty icon="search" title="No cases match">Try a different status or search term.</Empty>
-          : <Empty icon="message" title="No support cases yet">Cases appear here when someone contacts support or reports a problem.</Empty>
+        d.status === "mine" ? <Empty title="Nothing assigned to you" />
+          : d.filtered ? <Empty title="No cases match" />
+          : <Empty title="No support cases yet" />
       ) : (
         <div className="panel">
           <div className="table-wrap">
@@ -50,10 +50,10 @@ export default function AdminSupport() {
                   <tr key={c.id}>
                     <td style={{ minWidth: 220 }}>
                       <Link to={`/admin/support/${c.id}`}>{c.subject}</Link>
-                      <div className="small muted row row-s" style={{ marginTop: 2 }}>{c.ref}{c.kind === "dispute" && <Badge tone="red" dot={false}>Dispute</Badge>}</div>
+                      <div className="small muted num">{c.ref}{c.kind === "dispute" ? " · dispute" : ""}</div>
                     </td>
                     <td>{c.requester ?? <span className="muted">Unknown</span>}</td>
-                    <td><StatusBadge status={c.status} labels={CASE_STATUS} /></td>
+                    <td className="nowrap"><StatusBadge status={c.status} labels={CASE_STATUS} /></td>
                     <td>{c.assignee ?? <span className="muted">Unassigned</span>}</td>
                     <td className="nowrap muted">{ago(c.updated_at, d.now)}</td>
                   </tr>

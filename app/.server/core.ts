@@ -92,11 +92,11 @@ const ROLE_CAPS: Record<Exclude<StaffRole, "admin">, Capability[]> = {
   support: ["staff", "users.view", "bookings.view", "orders.view", "support", "requests", "reviews"],
 };
 
-export function can(user: SessionUser | null, cap: Capability): boolean {
-  if (!user) return false;
-  if (user.roles.includes("admin")) return true;
-  return user.roles.some((r) => r !== "admin" && ROLE_CAPS[r].includes(cap));
+export function rolesCan(roles: StaffRole[], cap: Capability): boolean {
+  if (roles.includes("admin")) return true;
+  return roles.some((r) => r !== "admin" && ROLE_CAPS[r].includes(cap));
 }
+export const can = (user: SessionUser | null, cap: Capability): boolean => (user ? rolesCan(user.roles, cap) : false);
 export const isStaff = (user: SessionUser | null) => can(user, "staff");
 
 export function requireUser(ctx: Ctx): SessionUser {
@@ -138,12 +138,58 @@ export function eventStmt(ctx: Ctx, entityType: "booking" | "order" | "case" | "
   );
 }
 
-export function notifyStmt(ctx: Ctx, userId: string, title: string, body: string | null, link: string | null) {
+export const emailConfigured = (env: Env) => Boolean(env.RESEND_API_KEY && env.EMAIL_FROM);
+
+/** What a notification is about. Only the kinds in EMAIL_KINDS are also sent by email. */
+export type NotifyKind =
+  | "booking.accepted" | "booking.declined" | "booking.cancelled" | "booking.quote" | "booking.price_change"
+  | "payment.received" | "payment.refunded"
+  | "order.assigned" | "order.substitution" | "order.delivered" | "order.cancelled"
+  | "support.reply" | "application.decision"
+  | "staff.alert";
+export const EMAIL_KINDS: ReadonlySet<NotifyKind> = new Set<NotifyKind>([
+  "booking.accepted", "booking.declined", "booking.cancelled", "booking.quote", "booking.price_change",
+  "payment.received", "payment.refunded",
+  "order.assigned", "order.substitution", "order.delivered", "order.cancelled",
+  "support.reply", "application.decision",
+]);
+
+/**
+ * In-app notification. A transaction alert (a kind in EMAIL_KINDS) is also queued for email, but only while an
+ * email provider is configured; `deliverNotificationEmails` sends it after the write that created it has committed.
+ */
+export function notifyStmt(ctx: Ctx, userId: string, title: string, body: string | null, link: string | null, kind: NotifyKind | null = null) {
   return stmt(
     ctx.db,
-    "INSERT INTO notifications (id, user_id, title, body, link, created_at) VALUES (?,?,?,?,?,?)",
-    newId("ntf"), userId, title, body, link, ctx.now,
+    "INSERT INTO notifications (id, user_id, title, body, link, created_at, kind, email_state) VALUES (?,?,?,?,?,?,?,?)",
+    newId("ntf"), userId, title, body, link, ctx.now, kind, kind && EMAIL_KINDS.has(kind) && emailConfigured(ctx.env) ? "pending" : null,
   );
+}
+
+/** Active staff who hold a capability, longest-serving first. */
+export async function staffWith(ctx: Pick<Ctx, "db">, cap: Capability, limit = 25): Promise<{ id: string; name: string }[]> {
+  const rows = await all<{ id: string; name: string; roles: string }>(
+    ctx.db,
+    "SELECT u.id, u.name, group_concat(r.role) AS roles FROM user_roles r JOIN users u ON u.id = r.user_id WHERE u.status = 'active' GROUP BY u.id ORDER BY MIN(r.created_at), u.id LIMIT 500");
+  return rows.filter((r) => rolesCan(r.roles.split(",") as StaffRole[], cap)).slice(0, limit).map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * Tell the staff who can act on something that it needs them: one in-app notification each, for at most 25 people.
+ * Someone who already has an unread alert for the same page isn't sent another. Never fails the write it follows.
+ */
+export async function alertStaff(ctx: Ctx, cap: Capability, title: string, body: string | null, link: string): Promise<void> {
+  try {
+    const staff = (await staffWith(ctx, cap)).filter((s) => s.id !== ctx.user?.id);
+    if (!staff.length) return;
+    await ctx.db.batch(staff.map((s) => stmt(
+      ctx.db,
+      `INSERT INTO notifications (id, user_id, title, body, link, created_at, kind) SELECT ?,?,?,?,?,?,'staff.alert'
+       WHERE NOT EXISTS (SELECT 1 FROM notifications WHERE user_id = ? AND link = ? AND kind = 'staff.alert' AND read_at IS NULL)`,
+      newId("ntf"), s.id, title, body?.slice(0, 200) ?? null, link, ctx.now, s.id, link)));
+  } catch (e) {
+    console.error("staff alert failed", title, e instanceof Error ? e.message : e);
+  }
 }
 
 export function ledgerStmt(ctx: Ctx, ref: string, type: string, entityType: string, entityId: string, amountPence: number, stripeId?: string | null, note?: string | null) {

@@ -4,7 +4,7 @@ import { can } from "~/.server/core";
 import { q, staffCtx } from "~/.server/load";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
-import { Badge, Blockers, Money, Notice, PageHead, Panel, Stat, StatusBadge } from "~/components/ui";
+import { Badge, Blockers, Money, PageHead, Panel, Stat, StatusBadge } from "~/components/ui";
 import { BOOKING_STATUS, ORDER_STATUS } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -39,9 +39,9 @@ interface Tile { n: number; label: string; to: string; allowed: boolean; quiet?:
 
 function Tiles({ title, tiles }: { title: string; tiles: Tile[] }) {
   return (
-    <section className="stack" aria-label={title}>
-      <h2 className="eyebrow">{title}</h2>
-      <div className="grid cols-4">
+    <section className="stack stack-s" aria-label={title}>
+      <h2 className="label">{title}</h2>
+      <div className="stats">
         {tiles.map((t) => <Stat key={t.label} value={t.n} label={t.label} to={t.allowed ? t.to : undefined} alert={!t.quiet && t.n > 0} />)}
       </div>
     </section>
@@ -59,12 +59,20 @@ function StatusCounts({ title, rows, labels, base, allowed, emptyTitle }: { titl
             const inner = <><StatusBadge status={r.status} labels={labels} /><span className="num strong" style={{ marginLeft: "auto" }}>{r.n}</span></>;
             return allowed
               ? <Link key={r.status} className="rowlink" to={`${base}?status=${r.status}`}>{inner}<Icon name="chevron-right" size={18} className="muted" /></Link>
-              : <div key={r.status} className="rowlink">{inner}</div>;
+              : <div key={r.status} className="row" style={{ padding: "13px 18px" }}>{inner}</div>;
           })}
         </div>
       )}
     </Panel>
   );
+}
+
+/** A plain count with a link to the list it counts, where this staff member may open it. */
+function Total({ n, label, to }: { n: number; label: string; to: string | null }) {
+  const inner = <><span>{label}</span><span className="num strong" style={{ marginLeft: "auto" }}>{n}</span></>;
+  return to
+    ? <Link className="rowlink" to={to}>{inner}<Icon name="chevron-right" size={18} className="muted" /></Link>
+    : <div className="row" style={{ padding: "13px 18px" }}>{inner}</div>;
 }
 
 function Ready({ label, ok, blockers }: { label: string; ok: boolean; blockers: string[] }) {
@@ -79,59 +87,52 @@ function Ready({ label, ok, blockers }: { label: string; ok: boolean; blockers: 
 export default function AdminOverview() {
   const { counts: c, bookings, orders, money, config, caps } = useLoaderData<typeof loader>();
   const waiting = c.bookings_unassigned + c.bookings_disputed + c.transfers_blocked + c.orders_unassigned + c.orders_awaiting_sub + c.providers_pending + c.categories_pending
-    + c.drivers_pending + c.documents_pending + c.approvals_expiring + c.cases_open + c.requests_new + c.reviews_reported + c.refunds_failed + c.payment_alerts;
+    + c.drivers_pending + c.documents_pending + c.approvals_expiring + c.cases_open + c.requests_new + c.reviews_reported + c.refunds_failed + c.payment_alerts + c.cancelled_unrefunded;
   return (
     <div className="stack stack-l">
-      <PageHead title="Overview" sub="Live counts from the platform's own records. Tiles are highlighted when something is waiting." />
-      {waiting === 0 && <Notice tone="ok">Nothing is waiting for action right now.</Notice>}
+      <PageHead title="Overview" sub={waiting === 0 ? "Nothing is waiting for action." : "Counts in amber are waiting for action."} />
 
       <Tiles title="Service bookings" tiles={[
-        { n: c.bookings_unassigned, label: "Bookings with no provider available", to: "/admin/bookings?status=unassigned", allowed: caps.bookings },
-        { n: c.bookings_disputed, label: "Bookings under review after a reported problem", to: "/admin/bookings?status=disputed", allowed: caps.bookings },
-        { n: c.transfers_blocked, label: "Provider transfers blocked", to: caps.finance ? "/admin/finance" : "/admin/bookings?status=exceptions", allowed: caps.finance || caps.bookings },
-        { n: c.awaiting_confirmation, label: "Completed, not yet confirmed by the customer", to: "/admin/bookings?status=completed", allowed: caps.bookings, quiet: true },
+        { n: c.bookings_unassigned, label: "No provider available", to: "/admin/bookings?status=unassigned", allowed: caps.bookings },
+        { n: c.bookings_disputed, label: "Under review after a reported problem", to: "/admin/bookings?status=disputed", allowed: caps.bookings },
+        { n: c.transfers_blocked, label: "Provider transfers on hold", to: caps.finance ? "/admin/finance?view=exceptions" : "/admin/bookings?status=exceptions", allowed: caps.finance || caps.bookings },
+        { n: c.awaiting_confirmation, label: "Completed, not yet confirmed by customer", to: "/admin/bookings?status=completed", allowed: caps.bookings, quiet: true },
       ]} />
 
       <Tiles title="Shopping orders" tiles={[
-        { n: c.orders_unassigned, label: "Placed orders with no shopper", to: "/admin/orders?status=unassigned", allowed: caps.orders },
-        { n: c.orders_awaiting_sub, label: "Orders waiting on a substitution decision", to: "/admin/orders?status=awaiting_substitution", allowed: caps.orders },
+        { n: c.orders_unassigned, label: "Placed, no shopper", to: "/admin/orders?status=unassigned", allowed: caps.orders },
+        { n: c.orders_awaiting_sub, label: "Waiting on a substitution decision", to: "/admin/orders?status=awaiting_substitution", allowed: caps.orders },
       ]} />
 
       <Tiles title="Applications and eligibility" tiles={[
-        { n: c.providers_pending, label: "Provider applications to review", to: "/admin/applications?kind=provider&status=pending", allowed: caps.applications },
-        { n: c.drivers_pending, label: "Shopper and driver applications to review", to: "/admin/applications?kind=driver&status=pending", allowed: caps.applications },
-        { n: c.categories_pending, label: "Category requests from approved providers", to: "/admin/applications?kind=provider&status=approved", allowed: caps.applications },
-        { n: c.documents_pending, label: "Documents submitted and not yet reviewed", to: "/admin/applications?kind=provider", allowed: caps.applications },
-        { n: c.approvals_expiring, label: "Category approvals expired or expiring within 30 days", to: "/admin/applications?kind=provider&status=approved", allowed: caps.applications },
+        { n: c.providers_pending, label: "Provider applications", to: "/admin/applications?kind=provider&status=pending", allowed: caps.applications },
+        { n: c.drivers_pending, label: "Shopper and driver applications", to: "/admin/applications?kind=driver&status=pending", allowed: caps.applications },
+        { n: c.categories_pending, label: "Category requests", to: "/admin/applications?kind=provider&status=approved", allowed: caps.applications },
+        { n: c.documents_pending, label: "Documents to review", to: "/admin/applications?kind=provider", allowed: caps.applications },
+        { n: c.approvals_expiring, label: "Approvals expired or expiring in 30 days", to: "/admin/applications?kind=provider&status=approved", allowed: caps.applications },
       ]} />
 
       <Tiles title="Support and moderation" tiles={[
-        { n: c.cases_open, label: "Support cases not resolved", to: "/admin/support", allowed: caps.support },
+        { n: c.cases_open, label: "Unresolved support cases", to: "/admin/support", allowed: caps.support },
         { n: c.requests_new, label: "New custom requests", to: "/admin/requests?status=new", allowed: caps.requests },
-        { n: c.reviews_reported, label: "Reported reviews awaiting a decision", to: "/admin/reviews?filter=reported", allowed: caps.reviews },
+        { n: c.reviews_reported, label: "Reported reviews", to: "/admin/reviews?filter=reported", allowed: caps.reviews },
       ]} />
 
-      <Tiles title="Payment exceptions, last 30 days" tiles={[
-        { n: c.refunds_failed, label: "Refunds that failed", to: "/admin/finance", allowed: caps.finance },
-        { n: c.payment_alerts, label: "Payment alerts recorded (mismatches, incomplete refunds, failed reversals, card disputes)", to: "/admin/finance", allowed: caps.finance },
-      ]} />
-
-      <Tiles title="Marketplace totals" tiles={[
-        { n: c.users, label: "Registered accounts", to: "/admin/users", allowed: caps.users, quiet: true },
-        { n: c.providers, label: "Approved providers", to: "/admin/applications?kind=provider&status=approved", allowed: caps.applications, quiet: true },
-        { n: c.drivers, label: "Approved shoppers and drivers", to: "/admin/applications?kind=driver&status=approved", allowed: caps.applications, quiet: true },
-        { n: c.listings, label: "Published service listings", to: "/admin/listings?status=published", allowed: caps.catalogue, quiet: true },
-        { n: c.products, label: "Published products", to: "/admin/catalogue", allowed: caps.catalogue, quiet: true },
+      <Tiles title="Payment exceptions" tiles={[
+        { n: c.cancelled_unrefunded, label: "Cancelled, customer's money still held", to: "/admin/finance?view=exceptions", allowed: caps.finance },
+        { n: c.providers_on_payout_hold, label: "Providers with payouts on hold", to: "/admin/finance?view=exceptions", allowed: caps.finance, quiet: true },
+        { n: c.refunds_failed, label: "Failed refunds, last 30 days", to: "/admin/finance?view=exceptions", allowed: caps.finance },
+        { n: c.payment_alerts, label: "Payment alerts, last 30 days: mismatches, incomplete refunds, failed reversals, card disputes", to: "/admin/finance?view=exceptions", allowed: caps.finance },
       ]} />
 
       <div className="grid cols-2">
-        <StatusCounts title="Bookings by status" rows={bookings} labels={BOOKING_STATUS} base="/admin/bookings" allowed={caps.bookings} emptyTitle="No bookings have been made yet." />
-        <StatusCounts title="Orders by status" rows={orders} labels={ORDER_STATUS} base="/admin/orders" allowed={caps.orders} emptyTitle="No orders have been placed yet." />
+        <StatusCounts title="Bookings by status" rows={bookings} labels={BOOKING_STATUS} base="/admin/bookings" allowed={caps.bookings} emptyTitle="No bookings yet." />
+        <StatusCounts title="Orders by status" rows={orders} labels={ORDER_STATUS} base="/admin/orders" allowed={caps.orders} emptyTitle="No orders yet." />
       </div>
 
       {money && (
-        <section className="stack" aria-label="Money">
-          <h2 className="eyebrow">Money, all time, from the ledger</h2>
+        <section className="stack stack-s" aria-label="Money">
+          <h2 className="label">Money, all time, from the ledger</h2>
           <div className="grid cols-2">
             <Panel title="Customer payments" actions={<Link className="btn btn-ghost btn-s" to="/admin/finance">Open finance</Link>}>
               <div className="sums">
@@ -153,22 +154,33 @@ export default function AdminOverview() {
               </div>
             </Panel>
           </div>
-          <Notice>The net figure is platform revenue less recorded driver fees and card disputes. Costs that aren't recorded in the ledger are not deducted, so it is not a profit figure.</Notice>
+          <p className="small muted">The net figure is platform revenue less recorded driver fees and card disputes. Costs that aren't recorded in the ledger are not deducted, so it is not a profit figure.</p>
         </section>
       )}
 
-      <Panel title="Launch status" actions={caps.settings ? <Link className="btn btn-ghost btn-s" to="/admin/settings">Settings and launch</Link> : undefined}>
-        <div className="stack">
-          <div className="row between"><span className="strong">Stripe payments</span><Badge tone={config.stripe ? "green" : "yellow"}>{config.stripe ? "Credentials configured" : "Not configured"}</Badge></div>
-          <div className="row between"><span className="strong">Email sending</span><Badge tone={config.email ? "green" : "yellow"}>{config.email ? "Credentials configured" : "Not configured"}</Badge></div>
-          <hr />
-          <Ready label="Service bookings" ok={config.services.ok} blockers={config.services.blockers} />
-          <hr />
-          <Ready label="Grocery checkout" ok={config.grocery.ok} blockers={config.grocery.blockers} />
-          <hr />
-          <Ready label="General retail checkout" ok={config.general.ok} blockers={config.general.blockers} />
-        </div>
-      </Panel>
+      <div className="grid cols-2">
+        <Panel title="Launch status" actions={caps.settings ? <Link className="btn btn-ghost btn-s" to="/admin/settings">Settings and launch</Link> : undefined}>
+          <div className="stack">
+            <div className="row between"><span className="strong">Stripe payments</span><Badge tone={config.stripe ? "green" : "yellow"}>{config.stripe ? "Credentials configured" : "Not configured"}</Badge></div>
+            <div className="row between"><span className="strong">Email sending</span><Badge tone={config.email ? "green" : "yellow"}>{config.email ? "Credentials configured" : "Not configured"}</Badge></div>
+            <hr />
+            <Ready label="Service bookings" ok={config.services.ok} blockers={config.services.blockers} />
+            <hr />
+            <Ready label="Grocery checkout" ok={config.grocery.ok} blockers={config.grocery.blockers} />
+            <hr />
+            <Ready label="General retail checkout" ok={config.general.ok} blockers={config.general.blockers} />
+          </div>
+        </Panel>
+        <Panel title="Totals" flush>
+          <div className="rows">
+            <Total n={c.users} label="Registered accounts" to={caps.users ? "/admin/users" : null} />
+            <Total n={c.providers} label="Approved providers" to={caps.applications ? "/admin/applications?kind=provider&status=approved" : null} />
+            <Total n={c.drivers} label="Approved shoppers and drivers" to={caps.applications ? "/admin/applications?kind=driver&status=approved" : null} />
+            <Total n={c.listings} label="Published service listings" to={caps.catalogue ? "/admin/listings?status=published" : null} />
+            <Total n={c.products} label="Published products" to={caps.catalogue ? "/admin/catalogue" : null} />
+          </div>
+        </Panel>
+      </div>
     </div>
   );
 }

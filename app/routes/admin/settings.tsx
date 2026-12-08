@@ -28,8 +28,12 @@ type Policy = Data["policies"][number];
 const GROUPS: { group: Def["group"]; title: string; intro: string }[] = [
   { group: "fees", title: "Fees and charges", intro: "Commercial amounts. Nothing is assumed: a fee that isn't set keeps the checkout that needs it closed. Every change needs a reason." },
   { group: "services", title: "Service bookings", intro: "Rules that apply to bookings with providers." },
-  { group: "operations", title: "Operations", intro: "Timings and the emergency pause. Timings fall back to the default shown until you set them." },
+  { group: "operations", title: "Operations", intro: "Timings and the emergency pause. A timing with a default uses it until you set your own; one marked “Not set” stays off." },
 ];
+
+// Number settings are minutes, at most 1440, unless the setting's definition says otherwise.
+const unitOf = (def: Def): string => ("unit" in def && def.unit) || "minutes";
+const maxOf = (def: Def): number => ("max" in def && def.max) || 1440;
 
 /** The server requires an audited reason for launch confirmations, opening switches and fees. */
 const needsReason = (def: Def) => def.key.startsWith("gate_") || def.key.endsWith("_live") || def.group === "fees";
@@ -41,7 +45,7 @@ export default function AdminSettings() {
   const view = sp.get("view") ?? "";
   return (
     <div className="stack stack-l">
-      <PageHead title="Settings and launch" sub="What is configured, what is still outstanding, and the switches that open SoConvenient to paying customers." />
+      <PageHead title="Settings and launch" />
       <FilterTabs param="view" options={[{ value: "", label: "Launch" }, { value: "settings", label: "Fees and operations" }, { value: "policies", label: "Policy documents" }]} />
       {view === "settings" ? <SettingsView d={d} /> : view === "policies" ? <PoliciesView d={d} /> : <LaunchView d={d} />}
     </div>
@@ -74,19 +78,19 @@ function LaunchView({ d }: { d: Data }) {
         <p className="small muted" style={{ marginTop: 16 }}>Credentials are set as deployment secrets, never on this page.</p>
       </Panel>
 
-      <Panel title="Readiness">
-        <div className="grid cols-3">
-          <ReadinessCard title="Service bookings" r={d.services} live={servicesLive?.value === true} />
-          <ReadinessCard title="Grocery shopping" r={d.grocery} live={retailLive?.value === true} paused={paused} />
-          <ReadinessCard title="General retail shopping" r={d.general} live={retailLive?.value === true} paused={paused} />
+      <Panel title="Readiness" flush>
+        <div className="rows">
+          <ReadinessRow title="Service bookings" r={d.services} live={servicesLive?.value === true} />
+          <ReadinessRow title="Grocery shopping" r={d.grocery} live={retailLive?.value === true} paused={paused} />
+          <ReadinessRow title="General retail shopping" r={d.general} live={retailLive?.value === true} paused={paused} />
         </div>
       </Panel>
 
       <Panel title="Launch confirmations" flush>
-        <div className="panel-body" style={{ borderBottom: "1px solid var(--line)" }}>
-          <p className="small soft">Each confirmation is the founder's statement that the matter has been settled outside this system. Confirming one does not create a policy, insurance or tax position — it records that one exists. Withdrawing a confirmation immediately closes the checkouts that depend on it.</p>
+        <div className="panel-body">
+          <p className="small muted">Each confirmation is the founder's statement that the matter has been settled outside this system. Confirming one does not create a policy, insurance or tax position — it records that one exists. Withdrawing a confirmation immediately closes the checkouts that depend on it.</p>
         </div>
-        <div className="rows">
+        <div className="rows rule">
           {gates.map((def) => {
             const policy = d.policies.find((p) => p.gate === def.key);
             const closes = [d.serviceGates.includes(def.key) ? "service bookings" : null, d.retailGates.includes(def.key) ? "shopping checkout" : null].filter(Boolean).join(" and ");
@@ -134,14 +138,16 @@ function LaunchView({ d }: { d: Data }) {
   );
 }
 
-function ReadinessCard({ title, r, live, paused }: { title: string; r: Readiness; live: boolean; paused?: boolean }) {
+function ReadinessRow({ title, r, live, paused }: { title: string; r: Readiness; live: boolean; paused?: boolean }) {
   const open = r.ok && live && !paused;
   return (
-    <div className="card card-flat stack stack-s">
-      <b>{title}</b>
-      <div className="row row-s">
-        <Badge tone={open ? "green" : "plain"}>{open ? "Open to customers" : "Closed to customers"}</Badge>
-        <Badge tone={r.ok ? "green" : "yellow"}>{r.ok ? "Prerequisites met" : `${r.blockers.length} outstanding`}</Badge>
+    <div className="stack stack-s" style={{ padding: "13px 18px" }}>
+      <div className="row between">
+        <b>{title}</b>
+        <div className="row">
+          <Badge tone={open ? "green" : "plain"}>{open ? "Open to customers" : "Closed to customers"}</Badge>
+          <Badge tone={r.ok ? "green" : "yellow"}>{r.ok ? "Prerequisites met" : `${r.blockers.length} outstanding`}</Badge>
+        </div>
       </div>
       {r.ok
         ? <p className="small muted">{open ? "Every prerequisite is in place and the switch below is on." : paused ? "Every prerequisite is in place, but shopping orders are paused." : "Every prerequisite is in place. It opens when you switch it on below."}</p>
@@ -156,8 +162,8 @@ function SettingsView({ d }: { d: Data }) {
     <>
       {GROUPS.map((g) => (
         <Panel key={g.group} title={g.title} flush>
-          <div className="panel-body" style={{ borderBottom: "1px solid var(--line)" }}><p className="small soft">{g.intro}</p></div>
-          <div className="rows">
+          <div className="panel-body"><p className="small muted">{g.intro}</p></div>
+          <div className="rows rule">
             {d.defs.filter((def) => def.group === g.group).map((def) => (
               <SettingRow key={def.key} def={def}>
                 {def.type === "bool" ? (
@@ -169,7 +175,7 @@ function SettingsView({ d }: { d: Data }) {
                     <DialogButton label={def.configured ? "Change" : "Set"} title={def.label} className="btn btn-secondary btn-s">{(close) => <ValueForm def={def} onDone={close} />}</DialogButton>
                     {def.configured && (
                       <ActionButton action="admin.setting.update" body={{ key: def.key, unset: true }} className="btn btn-ghost btn-s" title={`Clear “${def.label}”?`}
-                        confirm={def.fallback != null ? `The setting returns to its default of ${def.fallback} minutes.` : "The setting returns to “Not set”. Anything that depends on it stays closed or switched off until it is set again."}
+                        confirm={def.fallback != null ? `The setting returns to its default of ${def.fallback} ${unitOf(def)}.` : "The setting returns to “Not set”. Anything that depends on it stays closed or switched off until it is set again."}
                         confirmLabel={def.fallback != null ? "Use default" : "Clear"} success="Setting cleared." ask={[reasonField(def)]}>{def.fallback != null ? "Use default" : "Clear"}</ActionButton>
                     )}
                   </>
@@ -185,9 +191,9 @@ function SettingsView({ d }: { d: Data }) {
 
 function SettingRow({ def, note, children }: { def: Def; note?: ReactNode; children: ReactNode }) {
   return (
-    <div className="row between top" style={{ padding: "16px 20px" }}>
+    <div className="row between top" style={{ padding: "14px 18px" }}>
       <div className="grow stack stack-s" style={{ minWidth: 220 }}>
-        <div className="row row-s"><b>{def.label}</b><Value def={def} /></div>
+        <div className="row"><b>{def.label}</b><Value def={def} /></div>
         <p className="small muted">{def.help}</p>
         {note}
         {def.updated_at != null && <p className="tiny muted">Last changed {fmtShort(def.updated_at)}{def.updated_by ? ` by ${def.updated_by}` : ""}</p>}
@@ -207,7 +213,7 @@ function Value({ def }: { def: Def }) {
   }
   if (v == null) return <Badge tone="yellow">Not set</Badge>;
   if (def.type === "pence") return <span className="strong num">{gbp(v as number)}</span>;
-  if (def.type === "int") return <><span className="strong num">{String(v)} minutes</span>{!def.configured && <Badge dot={false}>Default</Badge>}</>;
+  if (def.type === "int") return <><span className="strong num">{String(v)} {unitOf(def)}</span>{!def.configured && <span className="small muted">default</span>}</>;
   return <span className="strong">{label(String(v))}</span>;
 }
 
@@ -215,7 +221,7 @@ function Toggle({ def, on, off, confirmOn, confirmOff, disabledOn, danger }: { d
   const isOn = def.value === true;
   return (
     <ActionButton action="admin.setting.update" body={{ key: def.key, value: !isOn }} title={`${isOn ? off : on}: ${def.label}`} confirm={isOn ? confirmOff : confirmOn} confirmLabel={isOn ? off : on}
-      className={danger ? (isOn ? "btn btn-s" : "btn btn-danger btn-s") : isOn ? "btn btn-secondary btn-s" : "btn btn-s"} disabled={!isOn && disabledOn} success="Setting updated." ask={[reasonField(def)]}>
+      className={danger ? (isOn ? "btn btn-s" : "btn btn-danger btn-s") : isOn || !def.key.endsWith("_live") ? "btn btn-secondary btn-s" : "btn btn-s"} disabled={!isOn && disabledOn} success="Setting updated." ask={[reasonField(def)]}>
       {isOn ? off : on}
     </ActionButton>
   );
@@ -226,7 +232,7 @@ function ValueForm({ def, onDone }: { def: Def; onDone: () => void }) {
     <ActionForm action="admin.setting.update" extra={{ key: def.key }} submit="Save" success="Setting updated." onDone={onDone}>
       <p className="small soft">{def.help}</p>
       {def.type === "pence" && <MoneyField name="value_gbp" label="Amount" required defaultValue={penceToInput(def.value as number | null)} hint="In pounds and pence." />}
-      {def.type === "int" && <Field name="value" label="Minutes" type="number" inputMode="numeric" min={1} max={1440} required defaultValue={def.value == null ? undefined : String(def.value)} hint="Between 1 and 1440." />}
+      {def.type === "int" && <Field name="value" label={unitOf(def) === "hours" ? "Hours" : "Minutes"} type="number" inputMode="numeric" min={1} max={maxOf(def)} required defaultValue={def.value == null ? undefined : String(def.value)} hint={`Between 1 and ${maxOf(def)}.`} />}
       {def.type === "choice" && (
         <SelectField name="value" label="Decision" required defaultValue={def.value == null ? "" : String(def.value)}>
           <option value="" disabled>Choose</option>
@@ -242,7 +248,7 @@ function ValueForm({ def, onDone }: { def: Def; onDone: () => void }) {
 function PoliciesView({ d }: { d: Data }) {
   return (
     <>
-      <Notice icon="file">These documents are shown to customers exactly as entered here. SoConvenient does not write, suggest or check legal wording: enter only text the founder has approved. A document left unwritten or unpublished is simply not shown.</Notice>
+      <Notice>These documents are shown to customers exactly as entered here. SoConvenient does not write, suggest or check legal wording: enter only text the founder has approved. A document left unwritten or unpublished is not shown.</Notice>
       {d.policies.map((p) => <PolicyEditor key={p.slug} p={p} gate={d.defs.find((def) => def.key === p.gate)} />)}
     </>
   );

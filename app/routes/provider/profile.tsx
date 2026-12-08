@@ -2,7 +2,7 @@ import { Link, redirect, useLoaderData, type LoaderFunctionArgs } from "react-ro
 import { q, userCtx } from "~/.server/load";
 import { DOCUMENT_KINDS, getProviderWorkspace, listCategories } from "~/.server/providers";
 import { pageTitle } from "~/components/shell";
-import { ActionForm, Badge, Check, Field, Notice, PageHead, Panel, SelectField, StatusBadge, TextareaField, Uploader } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, Check, Field, Notice, PageHead, Panel, SelectField, StatusBadge, TextareaField, Uploader } from "~/components/ui";
 import { fileUrl, fmtDate } from "~/shared/format";
 import { DocumentsPanel, type ProviderProfile } from "./shared";
 
@@ -36,19 +36,20 @@ export default function ProviderProfilePage() {
   const p = d.profile;
   const editable = p.status === "approved" || p.status === "pending";
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead title="Profile and documents" sub="What customers see about you, the services you're approved for and the evidence behind them."
+    <div className="stack stack-l">
+      <PageHead title="Profile and documents"
         actions={p.status === "approved" ? <Link className="btn btn-secondary btn-s" to={`/pro/${p.user_id}`}>View public profile</Link> : <StatusBadge status={p.status} labels={{ pending: "Awaiting review" }} />} />
       {!editable && <Notice tone="warn">Your provider account is {p.status}, so your profile can't be edited. <Link className="link" to="/provider">See the details</Link></Notice>}
 
       <Panel title="Public profile">
         {editable ? (
-          <ActionForm key={p.avatar_key ?? "no-photo"} action="provider.profile" submit="Save profile" submitClass="btn btn-cobalt" success="Profile saved.">
+          <ActionForm key={p.avatar_key ?? "no-photo"} action="provider.profile" submit="Save profile" success="Profile saved.">
             <div className="row row-l">
               <span className="avatar avatar-l">{p.avatar_key ? <img src={fileUrl(p.avatar_key)} alt="" /> : p.display_name.trim().charAt(0).toUpperCase() || "?"}</span>
               <div className="grow" style={{ flexBasis: 220 }}>
                 <Uploader name="avatar_key" purpose="avatar" label={p.avatar_key ? "Replace your photo or logo" : "Add a photo or logo"} />
               </div>
+              {p.avatar_key && <ActionButton action="provider.avatar.remove" className="btn btn-ghost btn-s" confirm="Your photo is deleted and your initial is shown instead." confirmLabel="Remove photo" success="Photo removed.">Remove photo</ActionButton>}
             </div>
             <Field label="Name shown to customers" name="display_name" maxLength={80} required defaultValue={p.display_name} />
             <TextareaField label="About you and your work" name="bio" maxLength={1500} defaultValue={p.bio ?? ""} hint="Experience, specialisms and how you work." />
@@ -82,38 +83,38 @@ export default function ProviderProfilePage() {
         <p className="small muted" style={{ marginTop: 14 }}>These were given on your application and aren't shown publicly. <Link className="link" to="/support">Contact support</Link> if they need to change.</p>
       </Panel>
 
-      <Panel title="Service categories">
-        <div className="stack stack-l">
-          <p className="soft small">You can only list services in categories SoConvenient has approved for you. Each one is reviewed separately, and an approval can carry an expiry date tied to your evidence.</p>
-          {d.categories.length === 0 ? <p className="muted small">No categories requested yet.</p> : (
-            <ul className="rows">
-              {d.categories.map((c) => {
-                const expired = c.status === "approved" && c.expires_at != null && c.expires_at <= d.now;
-                return (
-                  <li key={c.category_id} className="row between top" style={{ padding: "12px 0" }}>
-                    <div className="stack stack-s grow">
-                      <span className="strong">{c.name}</span>
-                      {c.regulated === 1 && <span className="small muted">Regulated{c.required_checks ? ` — checks required: ${c.required_checks}` : ""}</span>}
-                      {c.status === "approved" && c.expires_at != null && <span className="small muted">{expired ? "Approval expired" : "Approved until"} {fmtDate(c.expires_at)}</span>}
-                      {c.note && <span className="small soft">Reviewer's note: {c.note}</span>}
-                    </div>
-                    {expired ? <Badge tone="red">Expired</Badge> : <StatusBadge status={c.status} labels={{ pending: "Awaiting review", rejected: "Not approved" }} />}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {editable && d.requestable.length > 0 && (
-            <div className="card card-flat">
-              <ActionForm action="provider.requestCategory" submit="Request category" submitClass="btn btn-secondary" success="Request sent for review." resetOnDone>
-                <SelectField label="Request another category" name="category_id" defaultValue="" required hint="Add supporting documents below for anything that needs a licence, qualification or insurance.">
-                  <option value="" disabled>Choose a category</option>
-                  {d.requestable.map((c) => <option key={c.id} value={c.id}>{c.name}{c.regulated ? " (regulated)" : ""}</option>)}
-                </SelectField>
-              </ActionForm>
-            </div>
-          )}
+      <Panel title="Service categories" flush>
+        <div className="panel-body">
+          <p className="muted small">You can only list services in categories SoConvenient has approved for you. Each is reviewed separately, and an approval can carry an expiry date tied to your evidence.</p>
         </div>
+        {d.categories.length === 0 ? <div className="panel-body rule"><p className="muted small">No categories requested yet.</p></div> : (
+          <ul className="rows rule">
+            {d.categories.map((c) => {
+              const expired = c.status === "approved" && c.expires_at != null && c.expires_at <= d.now;
+              return (
+                <li key={c.category_id} className="row between top" style={{ padding: "12px 18px" }}>
+                  <div className="stack stack-s grow">
+                    <span className="strong">{c.name}</span>
+                    {c.regulated === 1 && <span className="small muted">Regulated{c.required_checks ? ` — checks required: ${c.required_checks}` : ""}</span>}
+                    {c.status === "approved" && c.expires_at != null && <span className="small muted">{expired ? "Approval expired" : "Approved until"} {fmtDate(c.expires_at)}</span>}
+                    {c.note && <span className="small soft">Reviewer's note: {c.note}</span>}
+                  </div>
+                  {expired ? <Badge tone="red">Expired</Badge> : <StatusBadge status={c.status} labels={{ pending: "Awaiting review", rejected: "Not approved" }} />}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {editable && d.requestable.length > 0 && (
+          <div className="panel-body rule">
+            <ActionForm action="provider.requestCategory" submit="Request category" submitClass="btn btn-secondary" success="Request sent for review." resetOnDone>
+              <SelectField label="Request another category" name="category_id" defaultValue="" required hint="Add supporting documents below for anything that needs a licence, qualification or insurance.">
+                <option value="" disabled>Choose a category</option>
+                {d.requestable.map((c) => <option key={c.id} value={c.id}>{c.name}{c.regulated ? " (regulated)" : ""}</option>)}
+              </SelectField>
+            </ActionForm>
+          </div>
+        )}
       </Panel>
 
       <DocumentsPanel context="provider" documents={d.documents} kinds={d.kinds} now={d.now} />

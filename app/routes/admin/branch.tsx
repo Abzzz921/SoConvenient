@@ -29,8 +29,8 @@ export default function AdminBranch() {
   const b = d.branch;
   const newHref = `/admin/catalogue/product/new?branch=${b.id}`;
   return (
-    <div className="stack stack-l theme-shop">
-      <PageHead back="/admin/catalogue" backLabel="Stores and catalogue" eyebrow={`${b.retailer_name} · ${KIND[b.kind] ?? b.kind}`} title={b.name} sub={`${b.address}, ${b.postcode}`}
+    <div className="stack stack-l">
+      <PageHead back="/admin/catalogue" backLabel="Stores and catalogue" title={b.name} sub={`${b.retailer_name} · ${KIND[b.kind] ?? b.kind} · ${b.address}, ${b.postcode}`}
         actions={<>
           <Badge tone={b.published ? "green" : "plain"}>{b.published ? "Published" : "Not published"}</Badge>
           <Badge tone={b.checkout_enabled ? "green" : "plain"}>{b.checkout_enabled ? "Ordering open" : "Ordering closed"}</Badge>
@@ -48,13 +48,13 @@ export default function AdminBranch() {
 
       {d.items.length === 0 ? (
         d.filtered || d.page > 1
-          ? <Empty icon="search" title="No products match">Try a different search or status.</Empty>
-          : <Empty icon="tag" title="No products in this branch yet" action={<Link className="btn" to={newHref}>Add the first product</Link>}>Add products one at a time, or import a CSV below. Only products with a recorded price source and date can be published.</Empty>
+          ? <Empty title="No products match" />
+          : <Empty title="No products in this branch yet">Add products one at a time, or import a CSV below. Only products with a recorded price source and date can be published.</Empty>
       ) : (
         <Panel flush>
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>Product</th><th>Category</th><th className="right">Shelf price</th><th className="right">Customer price</th><th>Price checked</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th>Product</th><th className="right">Shelf price</th><th className="right">Customer price</th><th>Price checked</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {d.items.map((p) => <ProductRow key={p.id} p={p} />)}
               </tbody>
@@ -75,18 +75,17 @@ function ProductRow({ p }: { p: Product }) {
     <tr>
       <td>
         <div className="row row-s nowrap-row">
-          <span className="thumb thumb-s" style={{ width: 44 }}>{p.image_key ? <img src={fileUrl(p.image_key)} alt="" loading="lazy" /> : <Icon name="bag" size={18} />}</span>
-          <span style={{ minWidth: 150 }}>
+          <span className="thumb thumb-s" style={{ width: 40 }}>{p.image_key && <img src={fileUrl(p.image_key)} alt="" loading="lazy" />}</span>
+          <span style={{ minWidth: 170 }}>
             <Link to={`/admin/catalogue/product/${p.id}`}>{p.name}</Link>
-            <span className="small muted" style={{ display: "block" }}>{[p.brand, p.variants === 0 ? "No active variants" : `${p.variants} ${p.variants === 1 ? "variant" : "variants"}`].filter(Boolean).join(" · ")}</span>
+            <span className="small muted" style={{ display: "block" }}>{[p.brand, p.category ?? "No category", p.variants === 0 ? "No active variants" : `${p.variants} ${p.variants === 1 ? "variant" : "variants"}`].filter(Boolean).join(" · ")}</span>
           </span>
         </div>
       </td>
-      <td className="soft">{p.category ?? <span className="muted">None</span>}</td>
       <td className="right num nowrap">{p.from_cost == null ? <span className="muted">—</span> : `${from}${gbp(p.from_cost)}`}</td>
       <td className="right num nowrap strong">{p.from_price == null ? <span className="muted">—</span> : `${from}${gbp(p.from_price)}`}</td>
       <td className="small">
-        {p.checked_at ? fmtDate(p.checked_at) : <span className="muted">Not recorded</span>}
+        <span className="nowrap">{p.checked_at ? fmtDate(p.checked_at) : <span className="muted">Not recorded</span>}</span>
         <span className="muted" style={{ display: "block", maxWidth: 220, overflowWrap: "anywhere" }}>{p.source ?? "No source recorded"}</span>
       </td>
       <td>
@@ -98,7 +97,7 @@ function ProductRow({ p }: { p: Product }) {
       </td>
       <td className="right">
         <div className="row row-s nowrap-row" style={{ justifyContent: "flex-end" }}>
-          {p.status === "draft" && <ActionButton action="admin.product.status" body={{ id: p.id, status: "published" }} className="btn btn-s" success="Product published.">Publish</ActionButton>}
+          {p.status === "draft" && <ActionButton action="admin.product.status" body={{ id: p.id, status: "published" }} className="btn btn-secondary btn-s" success="Product published.">Publish</ActionButton>}
           {p.status === "published" && <ActionButton action="admin.product.status" body={{ id: p.id, status: "draft" }} className="btn btn-secondary btn-s" success="Product moved back to draft.">Unpublish</ActionButton>}
           {p.status === "archived"
             ? <ActionButton action="admin.product.status" body={{ id: p.id, status: "draft" }} className="btn btn-secondary btn-s" success="Product restored as a draft.">Restore as draft</ActionButton>
@@ -150,11 +149,11 @@ function ImportPanel({ branchId, columns }: { branchId: string; columns: string[
   return (
     <Panel title="Import products from CSV">
       <div className="stack">
-        <div className="small soft stack stack-s">
-          <p>Columns: <span className="num">{columns.join(", ")}</span>.</p>
-          <p className="muted">
+        <div className="small muted stack stack-s">
+          <p>Columns: <span className="num soft">{columns.join(", ")}</span>.</p>
+          <p>
             Name, price, source and checked are required. Price is the shelf price in pounds; checked is the date it was verified, as YYYY-MM-DD. Rows that share a brand and name become variants of one product.
-            Availability is unknown, in_stock or out_of_stock. New products arrive as drafts for you to review and publish; products that already exist here are updated. The exported file uses the same columns.
+            Availability is unknown, in_stock or out_of_stock. New products arrive as drafts; products that already exist here are updated. The export uses the same columns.
           </p>
         </div>
         <label className="dropzone">
@@ -166,7 +165,7 @@ function ImportPanel({ branchId, columns }: { branchId: string; columns: string[
         {error && <p className="form-error" role="alert">{error.message}</p>}
 
         {preview && file && (
-          <div className="card card-flat stack">
+          <div className="stack rule" style={{ paddingTop: 16 }}>
             <div className="row between">
               <b>Check of {file.name}</b>
               <Badge tone={preview.errorCount ? "yellow" : "green"}>{preview.errorCount ? `${preview.errorCount} ${preview.errorCount === 1 ? "row has" : "rows have"} problems` : "No problems found"}</Badge>

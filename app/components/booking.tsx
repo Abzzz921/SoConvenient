@@ -26,9 +26,9 @@ export function BookingView({ data, thread, back, children }: { data: BookingDat
     ? "As soon as possible"
     : `${fmtDateTime(b.start_at)} – ${fmtTime(b.end_at)}`;
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead back={back} backLabel={viewer === "customer" ? "Your bookings" : viewer === "staff" ? "All bookings" : "Your jobs"} eyebrow={`Booking ${b.ref}`} title={data.listing?.title ?? data.category}
-        actions={<><StatusBadge status={b.status} labels={BOOKING_STATUS} />{b.urgent && <Badge tone="orange">Urgent</Badge>}</>} />
+    <div className="stack stack-l">
+      <PageHead back={back} backLabel={viewer === "customer" ? "Your bookings" : viewer === "staff" ? "All bookings" : "Your jobs"} title={data.listing?.title ?? data.category} sub={`Booking ${b.ref}${b.urgent ? " · Urgent" : ""}`}
+        actions={<StatusBadge status={b.status} labels={BOOKING_STATUS} />} />
       {stage != null && (
         <ol className="steps" aria-label="Progress">
           {STAGES.map((s, i) => <li key={s} className={i < stage ? "done" : i === stage ? "now done" : undefined}><span>{s}</span></li>)}
@@ -59,6 +59,7 @@ export function BookingView({ data, thread, back, children }: { data: BookingDat
         <aside className="stack sticky">
           <PricePanel data={data} />
           <PeoplePanel data={data} />
+          {viewer === "customer" && <div><Link className="link small" to={`/support?booking=${b.id}`}>Get help with this booking</Link></div>}
           {viewer === "provider" && <LocationSharer type="booking" id={b.id} active={b.status === "en_route"} />}
           {(viewer === "customer" || viewer === "staff") && <LocationCard location={data.location} now={data.now} expected={b.status === "en_route"} who="Your provider" />}
           {(viewer === "customer" || viewer === "staff") && <PaymentsPanel payments={data.payments} />}
@@ -83,10 +84,16 @@ export function BookingView({ data, thread, back, children }: { data: BookingDat
 function PricePanel({ data }: { data: BookingData }) {
   const { booking: b, viewer } = data;
   const basis = b.pricing_type === "hourly" ? "Hourly rate" : b.pricing_type === "fixed" ? "Fixed price" : "Quote";
+  // A fixed price can be changed later with the customer's approval (or lowered by a staff refund); show that movement.
+  const changed = b.pricing_type === "fixed" && b.unit_price_pence != null && b.total_pence != null && b.materials_pence === 0 ? b.total_pence - b.unit_price_pence : 0;
+  const partPaid = b.total_pence != null && b.paid_pence > 0 && b.due_pence > 0 && b.status !== "cancelled";
   return (
-    <Panel title="Price" actions={b.total_pence != null ? <StatusBadge status={b.payment_status} labels={PAYMENT_STATUS} /> : undefined}>
+    <Panel title="Price" actions={b.total_pence == null ? undefined : partPaid ? <Badge tone="yellow">Balance due</Badge> : <StatusBadge status={b.payment_status} labels={PAYMENT_STATUS} />}>
       <div className="sums">
-        <div><span className="muted">{basis}</span><span className="num">{b.unit_price_pence != null ? `${gbp(b.unit_price_pence)}${b.pricing_type === "hourly" ? " / hr" : ""}` : "To be quoted"}</span></div>
+        {b.unit_price_pence != null
+          ? <div><span className="muted">{basis}</span><span className="num">{gbp(b.unit_price_pence)}{b.pricing_type === "hourly" ? " / hr" : ""}</span></div>
+          : b.total_pence == null && <div><span className="muted">{basis}</span><span>{b.pricing_type === "quote" ? "To be quoted" : "Set when a provider accepts"}</span></div>}
+        {changed !== 0 && <div><span className="muted">{changed > 0 ? "Approved price change" : "Price reduction"}</span><span className="num">{changed > 0 ? "+" : "−"}{gbp(Math.abs(changed))}</span></div>}
         {b.max_price_pence != null && <div><span className="muted">Your limit{b.pricing_type === "hourly" ? " (per hour)" : ""}</span><span className="num">{gbp(b.max_price_pence)}</span></div>}
         {b.total_pence != null && b.materials_pence > 0 && (
           <>
@@ -101,14 +108,15 @@ function PricePanel({ data }: { data: BookingData }) {
         {(viewer === "customer" || viewer === "staff") && b.total_pence != null && b.due_pence > 0 && b.status !== "cancelled" && <div className="strong"><span>Due now</span><span className="num">{gbp(b.due_pence)}</span></div>}
       </div>
       {viewer === "customer" && b.total_pence == null && <p className="small muted" style={{ marginTop: 12 }}>Nothing is charged until a provider accepts and you choose to pay.</p>}
-      {data.providerNet && b.total_pence != null && (
+      {data.providerNet && b.total_pence != null && b.status !== "cancelled" && (
         <div className="sums" style={{ marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--line)" }}>
-          <div className="eyebrow">{viewer === "staff" ? "Provider settlement" : "Your earnings"}</div>
+          <div className="label">{viewer === "staff" ? "Provider settlement" : "Your earnings"}</div>
           <div><span className="muted">Paid by customer (net of refunds)</span><span className="num">{gbp(data.providerNet.net)}</span></div>
           <div><span className="muted">SoConvenient commission (10%)</span><span className="num">−{gbp(data.providerNet.commission)}</span></div>
           {data.providerNet.tip > 0 && <div><span className="muted">Tip (100% yours)</span><span className="num">{gbp(data.providerNet.tip)}</span></div>}
           <div className="strong"><span>{b.transfer_status === "transferred" ? "Transferred" : "To transfer"}</span><span className="num">{gbp(data.providerNet.transfer)}</span></div>
           {b.transfer_status && <div><span className="muted">Payout</span><StatusBadge status={b.transfer_status} labels={{ none: "Not due yet", blocked: "On hold", transferred: "Sent to Stripe", reversed: "Reversed" }} /></div>}
+          {b.transfer_status === "blocked" && b.transfer_hold_reason && <p className="small soft">{b.transfer_hold_reason}</p>}
         </div>
       )}
     </Panel>
@@ -145,7 +153,7 @@ type Revision = BookingData["revisions"][number];
 function RevisionCard({ rev, respond }: { rev: Revision; respond: boolean }) {
   const total = rev.labour_pence + rev.materials_pence;
   return (
-    <div className="card card-flat stack">
+    <div className="stack">
       <div className="row between"><b>{rev.kind === "quote" ? "Quote" : "Proposed new price"}</b><span className="muted small">{fmtShort(rev.created_at)}</span></div>
       <div className="sums">
         {rev.materials_pence > 0 && <><div><span className="muted">Labour</span><span className="num">{gbp(rev.labour_pence)}</span></div><div><span className="muted">Materials</span><span className="num">{gbp(rev.materials_pence)}</span></div></>}
@@ -181,13 +189,13 @@ function PayBox({ data }: { data: BookingData }) {
         <div className="field" style={{ maxWidth: 220 }}>
           <label htmlFor="tip">Add a tip (optional)</label>
           <div className="input-money"><span aria-hidden="true">£</span><input id="tip" className="input" inputMode="decimal" placeholder="0.00" value={tip} onChange={(e) => setTip(e.target.value)} /></div>
-          <span className="hint">Entirely optional. 100% goes to your provider.</span>
+          <span className="hint">All of it goes to your provider.</span>
         </div>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="row">
-        <button type="button" className="btn btn-cobalt btn-l" onClick={pay} disabled={busy}>{busy ? <span className="spinner" /> : <Icon name="lock" size={18} />}Pay {gbp(b.due_pence)}{first ? " to confirm" : ""}</button>
-        <span className="small muted">You'll pay securely on Stripe's checkout page.</span>
+        <button type="button" className="btn" onClick={pay} disabled={busy}>{busy && <span className="spinner" />}Pay {gbp(b.due_pence)}{first ? " to confirm" : ""}</button>
+        <span className="small muted">You'll pay on Stripe's checkout page.</span>
       </div>
     </div>
   );
@@ -223,7 +231,7 @@ function CustomerActions({ data, pending }: { data: BookingData; pending: Revisi
           <ActionForm action="booking.rematch" extra={{ booking_id: b.id }} submit="Look for another provider" success="Looking for another provider.">
             {b.pricing_type !== "quote" && <MoneyField name="max_price_gbp" label={rate ? "Highest hourly rate you agree to pay" : "Highest price you agree to pay"} hint="We'll only match providers at or below this." defaultValue={b.max_price_pence != null ? (b.max_price_pence / 100).toFixed(2) : ""} required />}
           </ActionForm>
-          <div className="row"><CancelButton id={b.id} note={cancelNote} /><Link className="btn btn-ghost" to="/request">Send a custom request instead</Link></div>
+          <div className="row"><CancelButton id={b.id} note={cancelNote} /><Link className="link" to="/request">Send a custom request instead</Link></div>
         </>}
         {b.status === "quote_requested" && <>
           <Notice tone="info" icon="clock">{data.provider?.display_name ?? "Your provider"} has accepted and will send a quote. You decide whether to go ahead once you've seen the price.</Notice>
@@ -233,7 +241,7 @@ function CustomerActions({ data, pending }: { data: BookingData; pending: Revisi
         {b.status === "quoted" && !pending && <Notice tone="info">Waiting for a revised quote.</Notice>}
         {b.status === "quoted" && <div className="row"><CancelButton id={b.id} note={cancelNote} /></div>}
         {b.status === "accepted" && <>
-          <p className="soft">{data.provider?.display_name ?? "Your provider"} has accepted. Pay now to confirm the booking — it isn't confirmed until payment succeeds.</p>
+          <p className="soft">{data.provider?.display_name ?? "Your provider"} has accepted. The booking isn't confirmed until payment succeeds.</p>
           <PayBox data={data} />
           <div className="row"><CancelButton id={b.id} note={cancelNote} /></div>
         </>}
@@ -245,9 +253,9 @@ function CustomerActions({ data, pending }: { data: BookingData; pending: Revisi
         {b.status === "completed" && <>
           {b.due_pence > 0 && <><p className="soft">There's {gbp(b.due_pence)} left to pay for an approved price change.</p><PayBox data={data} /></>}
           {!b.customer_confirmed_at ? <>
-            <p className="soft">{data.provider?.display_name ?? "Your provider"} marked the work as completed on {fmtShort(b.completed_at)}. Confirm when you're happy — that releases their payment.</p>
+            <p className="soft">{data.provider?.display_name ?? "Your provider"} marked the work as completed on {fmtShort(b.completed_at)}. Confirming releases their payment.</p>
             <div className="row">
-              <ActionButton action="booking.confirm" body={{ booking_id: b.id }} className="btn btn-cobalt" confirm="Confirm the work is finished to your satisfaction? This releases payment to the provider." confirmLabel="Confirm completion" success="Thank you — completion confirmed.">Confirm completion</ActionButton>
+              <ActionButton action="booking.confirm" body={{ booking_id: b.id }} className="btn" confirm="Confirm the work is finished to your satisfaction? This releases payment to the provider." confirmLabel="Confirm completion" success="Completion confirmed.">Confirm completion</ActionButton>
               <ProblemButton id={b.id} />
             </div>
           </> : <Notice tone="ok">You confirmed this work as complete on {fmtShort(b.customer_confirmed_at)}.</Notice>}
@@ -265,7 +273,7 @@ function ReviewBox({ data }: { data: BookingData }) {
   const r = data.review;
   if (r) {
     return (
-      <div className="card card-flat stack stack-s">
+      <div className="stack stack-s">
         <div className="row between"><b>Your review</b><Stars value={r.rating} /></div>
         {r.body && <p className="soft" style={{ whiteSpace: "pre-wrap" }}>{r.body}</p>}
         {r.status !== "published" && <span className="small muted">This review is currently hidden by moderators.</span>}
@@ -273,7 +281,7 @@ function ReviewBox({ data }: { data: BookingData }) {
     );
   }
   return (
-    <ActionForm action="booking.review" extra={{ booking_id: data.booking.id, rating }} submit="Post review" success="Review posted. Thank you." disabled={rating === 0}>
+    <ActionForm action="booking.review" extra={{ booking_id: data.booking.id, rating }} submit="Post review" submitClass={data.booking.customer_confirmed_at ? "btn" : "btn btn-secondary"} success="Review posted." disabled={rating === 0}>
       <fieldset>
         <legend>Rate {data.provider?.display_name ?? "your provider"}</legend>
         <div className="rating-input">
@@ -314,7 +322,7 @@ function ProviderActions({ data, pending }: { data: BookingData; pending: Revisi
           <Notice tone="info" icon="clock">Respond by {fmtTime(data.myOffer.expires_at)} — after that the offer moves to the next provider.</Notice>
           <p className="soft">{b.pricing_type === "quote" ? "The customer has asked for a quote. Accepting lets you see the full address and send your price." : `Accepting commits you to this job at ${gbp(b.unit_price_pence)}${b.pricing_type === "hourly" ? " per hour" : ""}, less 10% commission.`}</p>
           <div className="row">
-            <ActionButton action="booking.offer" body={{ offer_id: data.myOffer.id, accept: true }} className="btn btn-cobalt" success="Job accepted.">Accept job</ActionButton>
+            <ActionButton action="booking.offer" body={{ offer_id: data.myOffer.id, accept: true }} className="btn" success="Job accepted.">Accept job</ActionButton>
             <ActionButton action="booking.offer" body={{ offer_id: data.myOffer.id, accept: false }} className="btn btn-secondary" confirm="Decline this job? It will be offered to another provider." confirmLabel="Decline">Decline</ActionButton>
           </div>
         </div>
@@ -333,13 +341,13 @@ function ProviderActions({ data, pending }: { data: BookingData; pending: Revisi
         {b.status === "confirmed" && <>
           <Notice tone="ok">Paid and confirmed for {fmtDateTime(b.start_at)}.</Notice>
           <div className="row">
-            <ActionButton action="booking.progress" body={{ booking_id: b.id, to: "en_route" }} className="btn btn-cobalt" success="Customer notified you're on the way."><Icon name="navigation" size={18} />I'm on my way</ActionButton>
+            <ActionButton action="booking.progress" body={{ booking_id: b.id, to: "en_route" }} className="btn" success="Customer notified you're on the way.">I'm on my way</ActionButton>
             <ActionButton action="booking.progress" body={{ booking_id: b.id, to: "in_progress" }} className="btn btn-secondary" success="Work started.">Start work</ActionButton>
           </div>
         </>}
-        {b.status === "en_route" && <div className="row"><ActionButton action="booking.progress" body={{ booking_id: b.id, to: "in_progress" }} className="btn btn-cobalt" success="Work started.">I've arrived — start work</ActionButton></div>}
+        {b.status === "en_route" && <div className="row"><ActionButton action="booking.progress" body={{ booking_id: b.id, to: "in_progress" }} className="btn" success="Work started.">I've arrived — start work</ActionButton></div>}
         {b.status === "in_progress" && (
-          <ActionForm action="booking.progress" extra={{ booking_id: b.id, to: "completed" }} submit="Mark as completed" submitClass="btn btn-cobalt" success="Marked as completed. The customer has been asked to confirm.">
+          <ActionForm action="booking.progress" extra={{ booking_id: b.id, to: "completed" }} submit="Mark as completed" submitClass="btn" success="Marked as completed. The customer has been asked to confirm.">
             <TextareaField name="note" label="Completion note (optional)" maxLength={500} placeholder="Anything the customer should know" />
             <div className="field"><span className="label">Completion photos (optional)</span><Uploader name="evidence_keys" purpose="evidence" multiple label="Add photos of the finished work" /></div>
           </ActionForm>
@@ -347,7 +355,7 @@ function ProviderActions({ data, pending }: { data: BookingData; pending: Revisi
         {canChange && pending && <><RevisionCard rev={pending} respond={false} /><Notice tone="info" icon="clock">Waiting for the customer to approve this price change.</Notice></>}
         {b.status === "completed" && (
           b.customer_confirmed_at
-            ? <Notice tone="ok">The customer confirmed completion on {fmtShort(b.customer_confirmed_at)}.{b.transfer_status === "transferred" ? " Your payout has been sent to your Stripe account." : b.transfer_status === "blocked" ? " Your payout is on hold — check the Earnings page for what's needed." : ""}</Notice>
+            ? <Notice tone="ok">The customer confirmed completion on {fmtShort(b.customer_confirmed_at)}.{b.transfer_status === "transferred" ? " Your payout has been sent to your Stripe account." : b.transfer_status === "blocked" ? (b.transfer_hold_reason ? ` Your payout is on hold: ${b.transfer_hold_reason}` : " Your payout is on hold — check the Earnings page for what's needed.") : ""}</Notice>
             : <Notice tone="info" icon="clock">Waiting for the customer to confirm completion. Your payout is released once they do.</Notice>
         )}
         {b.status === "disputed" && <Notice tone="warn">A problem was reported on this booking. SoConvenient is reviewing it and payouts are paused until it's resolved.</Notice>}

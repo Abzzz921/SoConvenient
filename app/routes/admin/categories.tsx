@@ -3,7 +3,7 @@ import { adminCategories } from "~/.server/admin";
 import { param, q, staffCtx } from "~/.server/load";
 import { CategoryIcon, Icon, type IconName } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Check, DialogButton, Empty, Field, FilterTabs, Notice, PageHead, Panel, SelectField, TextareaField } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, Check, DialogButton, Empty, Field, FilterTabs, PageHead, Panel, SelectField, TextareaField } from "~/components/ui";
 
 export async function loader(args: LoaderFunctionArgs) {
   const ctx = await staffCtx(args, "taxonomy");
@@ -28,7 +28,18 @@ function CategoryForm({ kind, category, parentId, parents, hasChildren, close }:
   const kept = service ? {} : { regulated: c ? c.regulated === 1 : false, required_checks: c?.required_checks ?? null, bookings_enabled: c ? c.bookings_enabled === 1 : true };
   const icons = c?.icon && !ICONS.includes(c.icon as IconName) ? [...ICONS, c.icon] : ICONS;
   return (
-    <ActionForm action="admin.category.save" extra={{ id: c?.id ?? null, kind, ...kept }} onDone={close} success={c ? "Category saved" : "Category created"} submit={c ? "Save category" : "Create category"} footer={<button type="button" className="btn btn-ghost" onClick={close}>Cancel</button>}>
+    <ActionForm action="admin.category.save" extra={{ id: c?.id ?? null, kind, ...kept }} onDone={close} success={c ? "Category saved" : "Category created"} submit={c ? "Save category" : "Create category"}
+      footer={(
+        <>
+          <button type="button" className="btn btn-ghost" onClick={close}>Cancel</button>
+          {c && (
+            <span style={{ marginLeft: "auto" }}>
+              <ActionButton action="admin.category.delete" body={{ id: c.id }} className="btn btn-danger" title={`Delete ${c.name}`} confirmLabel="Delete category"
+                confirm="This can't be undone. A category that is in use can't be deleted; hide it instead." success="Category deleted" onDone={close}>Delete</ActionButton>
+            </span>
+          )}
+        </>
+      )}>
       <Field label="Name" name="name" defaultValue={c?.name ?? ""} required maxLength={80} />
       <TextareaField label="Description" name="description" defaultValue={c?.description ?? ""} maxLength={500} hint="Optional short description of what the category covers." />
       <div className="fields-2">
@@ -65,7 +76,7 @@ function CategoryForm({ kind, category, parentId, parents, hasChildren, close }:
 function Row({ c, kind, parents, siblings, index, childCount = 0, sub }: { c: Category; kind: "service" | "retail"; parents: Category[]; siblings: number; index: number; childCount?: number; sub?: boolean }) {
   const used = kind === "service" ? `${c.listings} ${c.listings === 1 ? "listing" : "listings"}` : `${c.products} ${c.products === 1 ? "product" : "products"}`;
   return (
-    <div className="row" style={{ padding: sub ? "10px 20px 10px 32px" : "14px 20px" }}>
+    <div className={sub ? "catrow sub" : "catrow"}>
       <div className="row row-s nowrap-row">
         <ActionButton action="admin.category.move" body={{ id: c.id, direction: "up" }} className="btn btn-ghost btn-icon" disabled={index === 0}>
           <Icon name="arrow-up" size={16} /><span className="sr-only">Move {c.name} up</span>
@@ -74,23 +85,22 @@ function Row({ c, kind, parents, siblings, index, childCount = 0, sub }: { c: Ca
           <Icon name="arrow-down" size={16} /><span className="sr-only">Move {c.name} down</span>
         </ActionButton>
       </div>
-      <div className="grow row nowrap-row" style={{ minWidth: 180 }}>
-        {!sub && <span className="thumb" style={{ width: 40, borderRadius: 12, color: "var(--ink)" }}><CategoryIcon name={c.icon} size={20} /></span>}
-        <div className="grow stack" style={{ gap: 4 }}>
+      <div className="row nowrap-row" style={{ minWidth: 0 }}>
+        {!sub && <span className="muted" style={{ flex: "none" }}><CategoryIcon name={c.icon} size={20} /></span>}
+        <div className="grow stack" style={{ gap: 2 }}>
           <div className="row row-s">
             <span className={sub ? undefined : "strong"}>{c.name}</span>
             {c.active !== 1 && <Badge tone="red">Hidden</Badge>}
             {kind === "service" && c.bookings_enabled !== 1 && <Badge tone="yellow">Bookings off</Badge>}
-            {kind === "service" && c.regulated === 1 && <Badge tone="orange">Regulated</Badge>}
           </div>
-          <div className="tiny muted">{used}{!sub ? ` · ${childCount} ${childCount === 1 ? "subcategory" : "subcategories"}` : ""}</div>
+          <div className="tiny muted">{used}{!sub ? ` · ${childCount} ${childCount === 1 ? "subcategory" : "subcategories"}` : ""}{kind === "service" && c.regulated === 1 ? " · regulated" : ""}</div>
           {kind === "service" && c.required_checks && <div className="small soft">Checks: {c.required_checks}</div>}
-          {kind === "service" && c.regulated === 1 && !c.required_checks && <div className="small" style={{ color: "var(--red)" }}>No eligibility checks written yet.</div>}
+          {kind === "service" && c.regulated === 1 && !c.required_checks && <div className="form-error">No eligibility checks written yet.</div>}
         </div>
       </div>
       <div className="row row-s">
         {!sub && (
-          <DialogButton label={<><Icon name="plus" size={16} />Subcategory</>} className="btn btn-ghost btn-s" title={`New subcategory of ${c.name}`}>
+          <DialogButton label={<><Icon name="plus" size={16} /><span className="wide-only">Subcategory</span></>} className="btn btn-ghost btn-s" title={`New subcategory of ${c.name}`}>
             {(close) => <CategoryForm kind={kind} parentId={c.id} parents={parents} close={close} />}
           </DialogButton>
         )}
@@ -108,16 +118,16 @@ export default function AdminCategories() {
   const childrenOf = (id: string) => categories.filter((c) => c.parent_id === id);
   return (
     <div className="stack stack-l">
-      <PageHead title="Categories" sub="The taxonomy customers browse. Changes take effect straight away."
+      <PageHead title="Categories" sub="Changes take effect straight away."
         actions={(
           <DialogButton label={<><Icon name="plus" size={18} />New category</>} className="btn" title={kind === "service" ? "New service category" : "New retail category"}>
             {(close) => <CategoryForm kind={kind} parents={tops} close={close} />}
           </DialogButton>
         )} />
       <FilterTabs param="kind" options={[{ value: "", label: "Services" }, { value: "retail", label: "Retail" }]} />
-      {kind === "service" && <Notice>A regulated category takes bookings only when its eligibility checks are written down and bookings are enabled. Providers are approved for it individually on their application.</Notice>}
+      {kind === "service" && <p className="small muted">A regulated category takes bookings only when its eligibility checks are written down and bookings are enabled. Providers are approved for it individually on their application.</p>}
       {tops.length === 0 ? (
-        <Empty icon="grid" title={kind === "service" ? "No service categories" : "No retail categories"}>Create the first category to start building the taxonomy.</Empty>
+        <Empty title={kind === "service" ? "No service categories" : "No retail categories"} />
       ) : (
         <div className="stack">
           {tops.map((t, i) => {

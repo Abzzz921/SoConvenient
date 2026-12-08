@@ -34,9 +34,9 @@ function PolicyBody({ text }: { text: string }) {
 export default function Policies() {
   const { list, current } = useLoaderData<typeof loader>();
   return (
-    <div className="wrap section-tight" style={{ paddingBottom: 72 }}>
+    <div className="wrap section-tight">
       <div className="stack stack-l">
-        <header className="stack stack-s"><span className="eyebrow">Policies</span><h1>{current.title}</h1></header>
+        <h1>{current.title}</h1>
         <nav className="tabs" aria-label="Policy documents">
           {list.map((p) => <NavLink key={p.slug} className="tab" to={`/policies/${p.slug}`} aria-current={p.slug === current.slug ? "page" : undefined}>{p.title}</NavLink>)}
         </nav>
@@ -46,8 +46,8 @@ export default function Policies() {
             <PolicyBody text={current.body} />
           </article>
         ) : (
-          <Empty icon="file" title="Not published yet" action={<Link className="btn btn-secondary" to="/support">Contact support</Link>}>
-            This document hasn't been published yet. Bookings and checkout stay closed until our policies are in place, so nothing can be bought on SoConvenient before you're able to read them.
+          <Empty title="Not published yet" action={<Link className="link" to="/support">Contact support</Link>}>
+            This document hasn't been published yet. Bookings and checkout stay closed until our policies are in place.
           </Empty>
         )}
       </div>

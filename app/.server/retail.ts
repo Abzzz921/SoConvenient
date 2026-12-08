@@ -5,6 +5,7 @@ import { orderTotals, unitPrice, type RetailKind } from "~/shared/pricing";
 import { all, auditStmt, bad, like, newId, notFound, one, page, parseJson, run, stmt, type Ctx, requireCap } from "./core";
 import { lookupPostcode } from "./providers";
 import { getSettings, retailReadiness, type Settings } from "./settings";
+import { discardUpload } from "./uploads";
 
 export const slugify = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "item";
 export type Hours = Record<string, [number, number] | null>;
@@ -75,7 +76,7 @@ export async function getBranch(ctx: Ctx, slug: string, f: { q?: string | null; 
     all<{ slug: string; name: string; n: number }>(
       ctx.db,
       `SELECT COALESCE(pc.slug, c.slug) AS slug, COALESCE(pc.name, c.name) AS name, COUNT(*) AS n FROM products p JOIN categories c ON c.id = p.category_id LEFT JOIN categories pc ON pc.id = c.parent_id
-       WHERE p.branch_id = ? AND ${PUBLIC_PRODUCT} GROUP BY 1, 2 ORDER BY 2`,
+       WHERE p.branch_id = ? AND ${PUBLIC_PRODUCT} AND c.active = 1 AND (pc.id IS NULL OR pc.active = 1) GROUP BY 1, 2 ORDER BY 2`,
       branch.id),
     retailReadiness(ctx, settings, branch.kind),
   ]);
@@ -109,10 +110,11 @@ export async function getProduct(ctx: Ctx, branchSlug: string, productSlug: stri
 
 export async function searchProducts(ctx: Ctx, q: string) {
   const t = like(q.slice(0, 80));
-  const rows = await all<{ slug: string; name: string; brand: string | null; image_key: string | null; branch_slug: string; branch_name: string; kind: RetailKind; from_cost: number }>(
+  const rows = await all<{ slug: string; name: string; brand: string | null; image_key: string | null; branch_slug: string; branch_name: string; kind: RetailKind; from_cost: number; variant_count: number }>(
     ctx.db,
     `SELECT p.slug, p.name, p.brand, p.image_key, b.slug AS branch_slug, b.name AS branch_name, r.kind,
-      (SELECT MIN(v.cost_pence) FROM variants v WHERE v.product_id = p.id AND v.active = 1) AS from_cost
+      (SELECT MIN(v.cost_pence) FROM variants v WHERE v.product_id = p.id AND v.active = 1) AS from_cost,
+      (SELECT COUNT(*) FROM variants v WHERE v.product_id = p.id AND v.active = 1) AS variant_count
      FROM products p JOIN branches b ON b.id = p.branch_id JOIN retailers r ON r.id = b.retailer_id
      WHERE ${PUBLIC_PRODUCT} AND ${PUBLIC_BRANCH} AND (p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\')
      AND EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1) ORDER BY p.name LIMIT 24`,
@@ -323,20 +325,35 @@ export async function saveCoverage(ctx: Ctx, input: { outwards: string; note: st
   return {};
 }
 
-export async function saveSlot(ctx: Ctx, input: { id: string | null; weekdays: number[]; start: string; end: string; capacity: number; active: boolean }) {
+/**
+ * Create one delivery window per chosen day, or edit one window. Every submitted field is stored:
+ * - creating: `active` applies to the new windows (active when not sent);
+ * - editing: a single entry in `weekdays` moves the window to that day (unchanged when none is sent), and
+ *   `active` follows the tick box, where "not sent" means unticked.
+ * Orders already placed keep the date and times they were booked with.
+ */
+export async function saveSlot(ctx: Ctx, input: { id: string | null; weekdays: number[]; start: string; end: string; capacity: number; active?: boolean }) {
   const s = parseMinutes(input.start);
   const e = parseMinutes(input.end);
   if (s == null || e == null || e <= s) throw bad("The window needs a start time before its end time.", { start: "Check the times." });
   if (input.capacity < 0 || input.capacity > 500) throw bad("Capacity must be between 0 and 500.", { capacity: "0–500." });
+  const weekdays = [...new Set(input.weekdays)];
   if (input.id) {
-    const changed = await run(ctx.db, "UPDATE delivery_slots SET start_min = ?, end_min = ?, capacity = ?, active = ? WHERE id = ?", s, e, input.capacity, input.active ? 1 : 0, input.id);
+    if (weekdays.length > 1) throw bad("A delivery window belongs to one day. Choose a single day here, or add new windows for the other days.", { weekdays: "Choose one day." });
+    const active = input.active ? 1 : 0;
+    const changed = await run(ctx.db, "UPDATE delivery_slots SET weekday = COALESCE(?, weekday), start_min = ?, end_min = ?, capacity = ?, active = ? WHERE id = ?", weekdays[0] ?? null, s, e, input.capacity, active, input.id);
     if (!changed) throw notFound();
-  } else {
-    if (!input.weekdays.length) throw bad("Choose at least one day.", { weekdays: "Choose days." });
-    await ctx.db.batch(input.weekdays.map((wd) => stmt(ctx.db, "INSERT INTO delivery_slots (id, weekday, start_min, end_min, capacity, active) VALUES (?,?,?,?,?,1)", newId("slt"), wd, s, e, input.capacity)));
+    await auditStmt(ctx, "slot.save", "slot", input.id, null, { weekday: weekdays[0] ?? null, start: s, end: e, capacity: input.capacity, active: active === 1 }).run();
+    return { ids: [input.id] };
   }
-  await auditStmt(ctx, "slot.save", "slot", input.id, null, { start: s, end: e, capacity: input.capacity }).run();
-  return {};
+  if (!weekdays.length) throw bad("Choose at least one day.", { weekdays: "Choose days." });
+  const active = input.active === false ? 0 : 1;
+  const ids = weekdays.map(() => newId("slt"));
+  await ctx.db.batch([
+    ...weekdays.map((wd, i) => stmt(ctx.db, "INSERT INTO delivery_slots (id, weekday, start_min, end_min, capacity, active) VALUES (?,?,?,?,?,?)", ids[i], wd, s, e, input.capacity, active)),
+    auditStmt(ctx, "slot.save", "slot", null, null, { ids, weekdays, start: s, end: e, capacity: input.capacity, active: active === 1 }),
+  ]);
+  return { ids };
 }
 
 // Admin: products ----------------------------------------------------------------------
@@ -369,7 +386,7 @@ export async function saveProduct(ctx: Ctx, input: ProductInput) {
   const labels = input.variants.map((v) => v.label.toLowerCase());
   if (new Set(labels).size !== labels.length) throw bad("Each variant needs a different label.");
   const checked = parseChecked(ctx, input.checked_on);
-  const existing = input.id ? await one<{ status: string; slug: string }>(ctx.db, "SELECT status, slug FROM products WHERE id = ? AND branch_id = ?", input.id, input.branch_id) : null;
+  const existing = input.id ? await one<{ status: string; slug: string; image_key: string | null }>(ctx.db, "SELECT status, slug, image_key FROM products WHERE id = ? AND branch_id = ?", input.id, input.branch_id) : null;
   if (input.id && !existing) throw notFound();
   const status = input.publish ? "published" : existing?.status === "archived" ? "archived" : "draft";
   if (input.publish) assertPublishable({ source: input.source, checked_at: checked, age_restricted: input.age_restricted, activeVariants: input.variants.filter((v) => v.active).length });
@@ -380,6 +397,7 @@ export async function saveProduct(ctx: Ctx, input: ProductInput) {
     const ok = await run(ctx.db, "UPDATE uploads SET entity_type = 'product', entity_id = ? WHERE key = ? AND purpose = 'product'", id, input.image_key);
     if (!ok) throw bad("Upload the image again.");
   }
+  const previousImage = existing?.image_key ?? null;
   const stmts = [
     existing
       ? stmt(ctx.db, "UPDATE products SET category_id=?, name=?, brand=?, description=?, image_key=COALESCE(?, image_key), source=?, checked_at=?, age_restricted=?, orderable=?, status=?, updated_at=? WHERE id=?",
@@ -399,7 +417,27 @@ export async function saveProduct(ctx: Ctx, input: ProductInput) {
     if (String(e).includes("UNIQUE")) throw bad("Each variant needs a different label.");
     throw e;
   }
+  if (input.image_key && previousImage && previousImage !== input.image_key) await releaseProductImage(ctx, previousImage);
   return { id };
+}
+
+/** Delete a catalogue image's file once no product shows it. Order lines that snapshotted it keep it. */
+async function releaseProductImage(ctx: Ctx, key: string) {
+  if (await one(ctx.db, "SELECT 1 FROM products WHERE image_key = ? UNION ALL SELECT 1 FROM order_items WHERE image_key = ? LIMIT 1", key, key)) return;
+  await discardUpload(ctx, key);
+}
+
+/** Take the image off a product, e.g. when it turns out it can't lawfully be used. The product is otherwise unchanged. */
+export async function removeProductImage(ctx: Ctx, input: { id: string }) {
+  const p = await one<{ image_key: string | null }>(ctx.db, "SELECT image_key FROM products WHERE id = ?", input.id);
+  if (!p) throw notFound();
+  if (!p.image_key) return { removed: false };
+  await ctx.db.batch([
+    stmt(ctx.db, "UPDATE products SET image_key = NULL, updated_at = ? WHERE id = ? AND image_key = ?", ctx.now, input.id, p.image_key),
+    auditStmt(ctx, "product.image_remove", "product", input.id),
+  ]);
+  await releaseProductImage(ctx, p.image_key);
+  return { removed: true };
 }
 
 export async function setProductStatus(ctx: Ctx, input: { id: string; status: "draft" | "published" | "archived" }) {

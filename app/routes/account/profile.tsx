@@ -6,7 +6,7 @@ import { q, userCtx } from "~/.server/load";
 import { emailConfigured } from "~/.server/settings";
 import { PASSWORD_HINT } from "~/components/authcard";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Choice, Field, Notice, PageHead, Panel } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, Choice, Field, PageHead, Panel } from "~/components/ui";
 import { fmtDateTime } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -25,7 +25,7 @@ export default function Profile() {
   const [business, setBusiness] = useState(profile.account_type === "business");
   return (
     <div className="stack stack-l">
-      <PageHead title="Profile & security" />
+      <PageHead title="Profile and security" />
       <Panel title="Your details">
         <ActionForm action="profile.update" submit="Save changes" success="Profile updated.">
           <fieldset>
@@ -62,7 +62,7 @@ export default function Profile() {
           <p className="soft">{sessions.length} active {sessions.length === 1 ? "session" : "sessions"}.</p>
           <ul className="small muted stack stack-s">{sessions.map((s, i) => <li key={i}>Signed in {fmtDateTime(s.created_at)}</li>)}</ul>
           {sessions.length > 1 ? <div><ActionButton action="auth.signOutEverywhere" className="btn btn-secondary" confirm="Sign out of every other device? You'll stay signed in here." confirmLabel="Sign out other devices" success="Other devices signed out.">Sign out other devices</ActionButton></div>
-            : <Notice>This is your only signed-in device.</Notice>}
+            : <p className="small muted">This is your only signed-in device.</p>}
         </div>
       </Panel>
     </div>

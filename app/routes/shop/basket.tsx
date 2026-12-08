@@ -16,11 +16,11 @@ export const meta = () => pageTitle("Basket");
 export default function Basket() {
   const { baskets } = useLoaderData<typeof loader>();
   return (
-    <div className="wrap wrap-mid section-tight theme-shop">
+    <div className="wrap wrap-mid section-tight">
       <div className="stack stack-l">
         <header className="stack stack-s"><h1>Basket</h1>{baskets.length > 1 && <p className="muted">Each store is shopped and delivered as its own order, so you check out one store at a time.</p>}</header>
         {baskets.length === 0 ? (
-          <Empty icon="basket" title="Your basket is empty" action={<Link className="btn btn-tangerine" to="/shop">Browse stores</Link>}>Add items from a store and they'll appear here.</Empty>
+          <Empty title="Your basket is empty" action={<Link className="btn" to="/shop">Browse stores</Link>} />
         ) : baskets.map((b) => {
           const buyable = b.items.filter((i) => i.purchasable);
           const below = b.minimumPence != null && b.itemsPence < b.minimumPence;
@@ -28,7 +28,7 @@ export default function Basket() {
             <section key={b.branch_id} className="panel">
               <div className="panel-head">
                 <div><Link to={`/shop/${b.branch_slug}`} style={{ textDecoration: "none" }}><h3>{b.branch_name}</h3></Link><span className="small muted">{KIND_LABEL[b.kind]}</span></div>
-                <Link className="btn btn-ghost btn-s" to={`/shop/${b.branch_slug}`}><Icon name="plus" size={16} />Add more</Link>
+                <Link className="link small" to={`/shop/${b.branch_slug}`}>Add more</Link>
               </div>
               <div className="panel-body stack">
                 <div>
@@ -53,8 +53,8 @@ export default function Basket() {
                 {!b.checkoutOpen && <Notice icon="info">Ordering from this store isn't open yet. Your basket will be kept.</Notice>}
                 <div className="row" style={{ justifyContent: "flex-end" }}>
                   {b.checkoutOpen && !below && buyable.length > 0
-                    ? <Link className="btn btn-tangerine btn-l" to={`/checkout/${b.branch_id}`}>Check out {b.branch_name}<Icon name="arrow-right" size={18} /></Link>
-                    : <button className="btn btn-l" disabled>Checkout unavailable</button>}
+                    ? <Link className="btn" to={`/checkout/${b.branch_id}`}>Check out {b.branch_name}</Link>
+                    : <button className="btn" disabled>Checkout unavailable</button>}
                 </div>
               </div>
             </section>

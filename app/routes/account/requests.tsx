@@ -16,9 +16,9 @@ export const REQUEST_STATUS: Record<string, string> = { new: "Received", info_re
 export default function Requests() {
   const { items } = useLoaderData<typeof loader>();
   return (
-    <div className="stack stack-l theme-request">
-      <PageHead title="Requests" sub="Things you've asked us for that aren't in the catalogue." actions={<Link className="btn btn-butter" to="/request">New request</Link>} />
-      {items.length === 0 ? <Empty icon="sparkle" title="No requests yet" action={<Link className="btn btn-secondary" to="/request">Request anything</Link>}>Can't find a service or product? Tell us what you need and our team will reply.</Empty> : (
+    <div className="stack stack-l">
+      <PageHead title="Requests" sub="Things you've asked us for that aren't in the catalogue." actions={<Link className="btn" to="/request">New request</Link>} />
+      {items.length === 0 ? <Empty title="No requests yet">If you can't find a service or product, send a request and our team will reply.</Empty> : (
         <div className="panel"><div className="rows">
           {items.map((r) => (
             <Link key={r.id} className="rowlink" to={`/account/requests/${r.id}`}>

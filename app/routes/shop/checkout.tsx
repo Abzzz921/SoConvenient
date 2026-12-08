@@ -5,7 +5,7 @@ import { checkoutQuote } from "~/.server/retail";
 import { AddressForm } from "~/components/bookform";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
-import { ActionForm, Blockers, Check, Choice, DialogButton, FieldError, Notice, Panel, SubmitButton } from "~/components/ui";
+import { ActionForm, Blockers, Check, Choice, DialogButton, FieldError, Notice, SubmitButton } from "~/components/ui";
 import { fmtSlot, gbp, minutesLabel } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -26,11 +26,11 @@ export default function Checkout() {
   const days = [...new Set(c.slots.map((s) => s.date))];
   const canPlace = c.open && !c.belowMinimum && c.totalPence != null && buyable.length > 0 && c.slots.length > 0 && Boolean(addressId);
   return (
-    <div className="wrap section-tight theme-shop">
+    <div className="wrap section-tight">
       <div className="stack stack-l">
         <header>
           <Link className="back" to="/basket"><Icon name="arrow-left" size={16} />Basket</Link>
-          <div className="stack stack-s"><span className="eyebrow">Checkout</span><h1>{c.branch.name}</h1></div>
+          <div className="stack stack-s"><h1>Checkout</h1><p className="muted">{c.branch.name}</p></div>
         </header>
         {!c.open && (
           <Notice tone="warn">
@@ -41,28 +41,29 @@ export default function Checkout() {
         <ActionForm<{ id: string; url: string }> action="order.place" submit={null} extra={{ branch_id: c.branch.id, address_id: addressId, expected_total_pence: c.totalPence ?? 0 }} onDone={(d) => window.location.assign(d.url)}>
           <div className="split split-wide">
             <div className="stack stack-l">
-              <Panel title="Deliver to">
-                <div className="stack">
-                  {c.addresses.length > 0 ? (
-                    <div className="choices">
-                      {c.addresses.map((a) => (
-                        <Choice key={a.id} name="address_choice" value={a.id} title={a.label ?? a.line1} checked={addressId === a.id} disabled={a.covered !== 1} onChange={() => setAddressId(a.id)}>
-                          {a.line1}, {a.city} {a.postcode}{a.covered !== 1 ? " — outside our delivery area" : ""}
-                        </Choice>
-                      ))}
-                    </div>
-                  ) : <p className="muted">Add a delivery address to continue.</p>}
-                  <FieldError name="address_id" />
-                  {c.addresses.length > 0 && covered.length === 0 && <Notice tone="warn">None of your saved addresses are in our delivery area{c.coverage.length ? ` (postcodes starting ${c.coverage.join(", ")})` : ""}.</Notice>}
-                  <div><DialogButton label="Add an address" title="Add a delivery address">{(close) => <AddressForm onDone={(id) => { setAddressId(id); close(); }} />}</DialogButton></div>
-                </div>
-              </Panel>
-              <Panel title="Delivery window">
+              <section className="stack">
+                <h2>Deliver to</h2>
+                {c.addresses.length > 0 ? (
+                  <div className="choices">
+                    {c.addresses.map((a) => (
+                      <Choice key={a.id} name="address_choice" value={a.id} title={a.label ?? a.line1} checked={addressId === a.id} disabled={a.covered !== 1} onChange={() => setAddressId(a.id)}>
+                        {a.line1}, {a.city} {a.postcode}{a.covered !== 1 ? " — outside our delivery area" : ""}
+                      </Choice>
+                    ))}
+                  </div>
+                ) : <p className="muted">Add a delivery address to continue.</p>}
+                <FieldError name="address_id" />
+                {c.addresses.length > 0 && covered.length === 0 && <Notice tone="warn">None of your saved addresses are in our delivery area{c.coverage.length ? ` (postcodes starting ${c.coverage.join(", ")})` : ""}.</Notice>}
+                <div><DialogButton label="Add an address" title="Add a delivery address">{(close) => <AddressForm onDone={(id) => { setAddressId(id); close(); }} />}</DialogButton></div>
+              </section>
+              <hr />
+              <section className="stack">
+                <h2>Delivery window</h2>
                 {c.slots.length === 0 ? <p className="muted">No delivery windows are available in the next week.</p> : (
                   <div className="stack">
                     {days.map((d) => (
                       <fieldset key={d}>
-                        <legend>{fmtSlot(d, 0, 0).split(",").slice(0, 2).join(",")}</legend>
+                        <legend>{fmtSlot(d, 0, 0).split(",")[0]}</legend>
                         <div className="choices">
                           {c.slots.filter((s) => s.date === d).map((s) => (
                             <Choice key={`${s.date}|${s.slot_id}`} name="slot" value={`${s.date}|${s.slot_id}`} title={`${minutesLabel(s.start_min)}–${minutesLabel(s.end_min)}`} required>
@@ -75,13 +76,15 @@ export default function Checkout() {
                     <FieldError name="slot" />
                   </div>
                 )}
-              </Panel>
-              <Panel title="If something isn't available">
+              </section>
+              <hr />
+              <section className="stack">
+                <h2>If something isn't available</h2>
                 <div className="choices">
                   <Choice name="substitution_pref" value="ask" title="Ask me first" defaultChecked>Your shopper suggests a replacement and you approve or decline it.</Choice>
                   <Choice name="substitution_pref" value="refund" title="Just refund it">No replacements. Anything unavailable is taken off your order.</Choice>
                 </div>
-              </Panel>
+              </section>
             </div>
             <aside className="sticky">
               <div className="card stack">
@@ -101,8 +104,8 @@ export default function Checkout() {
                 </div>
                 {c.belowMinimum && <Notice tone="warn">The minimum for this store is {gbp(c.minimumPence)} of items.</Notice>}
                 <Check name="consent" required>I agree to pay the total shown and I've read the <Link className="link" to="/policies" target="_blank">policies</Link>. If shelf prices are lower or items are unavailable, the difference is refunded.</Check>
-                <SubmitButton className="btn btn-tangerine btn-l btn-block" disabled={!canPlace}><Icon name="lock" size={18} />Pay {c.totalPence != null ? gbp(c.totalPence) : ""}</SubmitButton>
-                <p className="small muted">You'll pay securely on Stripe's checkout page. Your order is placed once payment succeeds.</p>
+                <SubmitButton className="btn btn-block" disabled={!canPlace}>Pay {c.totalPence != null ? gbp(c.totalPence) : ""}</SubmitButton>
+                <p className="small muted">You'll pay on Stripe's checkout page. Your order is placed once payment succeeds.</p>
               </div>
             </aside>
           </div>

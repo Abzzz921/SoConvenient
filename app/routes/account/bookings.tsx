@@ -17,8 +17,8 @@ export default function Bookings() {
   const { items, page, hasMore } = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Bookings" actions={<Link className="btn btn-cobalt" to="/services">Book a service</Link>} />
-      {items.length === 0 ? <Empty icon="calendar" title="No bookings yet" action={<Link className="btn btn-secondary" to="/services">Browse services</Link>}>Service requests and bookings appear here with their live status.</Empty> : (
+      <PageHead title="Bookings" actions={<Link className="btn" to="/services">Book a service</Link>} />
+      {items.length === 0 ? <Empty title="No bookings yet">Service requests and bookings appear here with their status.</Empty> : (
         <div className="panel"><div className="rows">
           {items.map((b) => (
             <Link key={b.id} className="rowlink" to={`/account/bookings/${b.id}`}>

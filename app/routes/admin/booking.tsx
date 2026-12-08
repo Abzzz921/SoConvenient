@@ -7,7 +7,7 @@ import { q, staffCtx } from "~/.server/load";
 import type { Candidate } from "~/.server/providers";
 import { BookingView, type BookingData } from "~/components/booking";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Choice, DialogButton, FieldError, MoneyField, Panel, StatusBadge, TextareaField, toast } from "~/components/ui";
+import { ActionButton, ActionForm, Choice, DialogButton, FieldError, MoneyField, Panel, StatusBadge, TextareaField, toast } from "~/components/ui";
 import { fmtShort, gbp } from "~/shared/format";
 
 const OFFERABLE = ["matching", "unassigned"];
@@ -54,12 +54,14 @@ export default function AdminBooking() {
 function StaffTools({ data, candidates, caps }: { data: BookingData; candidates: Candidate[]; caps: Caps }) {
   const b = data.booking;
   const netPaid = b.paid_pence - Math.min(b.refunded_pence, b.paid_pence);
-  const refundable = Math.min(netPaid, b.total_pence ?? 0);
+  // A cancelled booking should hold nothing: whatever is still held (tip included) can be returned. Otherwise the cap is the service total.
+  const cancelled = b.status === "cancelled";
+  const refundable = cancelled ? b.paid_pence + b.tip_pence - b.refunded_pence : Math.min(netPaid, b.total_pence ?? 0);
   const transferred = b.transfer_status === "transferred";
   const canAssign = caps.manage && OFFERABLE.includes(b.status);
   const canConfirm = caps.manage && b.status === "completed" && !b.customer_confirmed_at;
   const canResolve = caps.manage && b.status === "disputed";
-  const canRefund = caps.refunds && b.status !== "cancelled" && Boolean(data.provider) && refundable > 0;
+  const canRefund = caps.refunds && Boolean(data.provider) && refundable > 0;
   const canRetry = caps.finance && Boolean(data.provider) && b.transfer_status === "blocked";
   const canCancel = caps.manage && CANCELLABLE.includes(b.status) && !transferred;
   const others = canConfirm || canResolve || canRefund || canRetry || canCancel;
@@ -81,10 +83,10 @@ function StaffTools({ data, candidates, caps }: { data: BookingData; candidates:
                 {candidates.slice(0, SHOWN_CANDIDATES).map((c) => (
                   <div key={c.listing_id} className="row between nowrap-row">
                     <div className="grow">
-                      <div className="strong small">{c.display_name}{c.auto_accept === 1 && <> <Badge tone="blue">Auto-accepts</Badge></>}</div>
+                      <div className="strong small">{c.display_name}</div>
                       <div className="tiny muted">
                         {[c.title, c.pricing_type === "quote" || c.unit_price_pence == null ? "Quote" : `${gbp(c.unit_price_pence)}${c.pricing_type === "hourly" ? " / hr" : ""}`,
-                          c.miles != null ? `${c.miles.toFixed(1)} miles in a straight line` : null, c.rating != null ? `rated ${c.rating.toFixed(1)}` : null].filter(Boolean).join(" · ")}
+                          c.miles != null ? `${c.miles.toFixed(1)} miles in a straight line` : null, c.rating != null ? `rated ${c.rating.toFixed(1)}` : null, c.auto_accept === 1 ? "auto-accepts" : null].filter(Boolean).join(" · ")}
                       </div>
                     </div>
                     <ActionButton action="admin.booking.assign" body={{ booking_id: b.id, listing_id: c.listing_id }} className="btn btn-secondary btn-s" title={`Offer this booking to ${c.display_name}?`}
@@ -117,7 +119,9 @@ function StaffTools({ data, candidates, caps }: { data: BookingData; candidates:
             {canRefund && (
               <DialogButton label="Refund the customer" title="Refund the customer" className="btn btn-secondary btn-block">
                 {(close) => <RefundForm entityType="booking" entityId={b.id} maxPence={refundable} onDone={close}
-                  note="The refund goes to the customer's original payment method through Stripe. The agreed total is lowered by what Stripe actually returns, and any transfer already sent to the provider is reversed in proportion." />}
+                  note={cancelled
+                    ? `This booking is cancelled and ${gbp(refundable)} of the customer's payment is still held. The refund goes to their original payment method through Stripe.`
+                    : "The refund goes to the customer's original payment method through Stripe. The agreed total is lowered by what Stripe actually returns, and any transfer already sent to the provider is reversed in proportion."} />}
               </DialogButton>
             )}
             {canCancel && (
@@ -181,7 +185,7 @@ function Offers({ data }: { data: BookingData }) {
       ) : (
         <div className="rows">
           {data.offers.map((o) => (
-            <div key={o.id} className="row between nowrap-row" style={{ padding: "12px 20px" }}>
+            <div key={o.id} className="row between nowrap-row" style={{ padding: "12px 18px" }}>
               <div className="grow">
                 <div className="strong small">{o.rank}. {o.display_name}</div>
                 <div className="tiny muted">

@@ -1,5 +1,5 @@
 // Addresses, messaging, notifications, support cases, custom requests and live location.
-import { AppError, all, auditStmt, bad, can, conflict, eventStmt, like, newId, newRef, notFound, notifyStmt, one, page, rateLimit, run, stmt, type Ctx, requireCap } from "./core";
+import { AppError, alertStaff, all, auditStmt, bad, can, conflict, eventStmt, like, newId, newRef, notFound, notifyStmt, one, page, rateLimit, run, staffWith, stmt, type Ctx, requireCap } from "./core";
 import { sendEmail } from "./email";
 import { lookupPostcode } from "./providers";
 
@@ -73,8 +73,9 @@ export async function getThread(ctx: Ctx, type: ThreadType, id: string) {
   const access = await threadAccess(ctx, type, id);
   const messages = await all<{ id: string; sender_id: string | null; sender: string | null; staff: number; body: string; created_at: number }>(
     ctx.db,
-    `SELECT m.id, m.sender_id, u.name AS sender, EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = m.sender_id) AS staff, m.body, m.created_at
-     FROM messages m LEFT JOIN users u ON u.id = m.sender_id WHERE m.entity_type = ? AND m.entity_id = ? ORDER BY m.created_at, m.rowid LIMIT 500`,
+    // The most recent 500, oldest first: a long conversation never hides its latest messages.
+    `SELECT * FROM (SELECT m.id, m.sender_id, u.name AS sender, EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = m.sender_id) AS staff, m.body, m.created_at, m.rowid AS seq
+     FROM messages m LEFT JOIN users u ON u.id = m.sender_id WHERE m.entity_type = ? AND m.entity_id = ? ORDER BY m.created_at DESC, m.rowid DESC LIMIT 500) ORDER BY created_at, seq`,
     type, id);
   return {
     open: access.open, role: access.role,
@@ -89,10 +90,14 @@ export async function sendMessage(ctx: Ctx, input: { type: ThreadType; id: strin
   await rateLimit(ctx, `msg:${user.id}`, 60, 600);
   await ctx.db.batch([
     stmt(ctx.db, "INSERT INTO messages (id, entity_type, entity_id, sender_id, body, created_at) VALUES (?,?,?,?,?,?)", newId("msg"), input.type, input.id, user.id, input.body, ctx.now),
-    ...access.recipients.filter((r) => r !== user.id).map((r) => notifyStmt(ctx, r, `New message about ${access.label}`, input.body.slice(0, 140), access.link(r))),
+    ...access.recipients.filter((r) => r !== user.id).map((r) => notifyStmt(ctx, r, `New message about ${access.label}`, input.body.slice(0, 140), access.link(r), input.type === "case" && access.role === "staff" ? "support.reply" : null)),
     ...(input.type === "case" ? [stmt(ctx.db, "UPDATE support_cases SET updated_at = ?, status = CASE WHEN status = 'resolved' THEN status WHEN ? = 'staff' THEN 'pending' ELSE 'open' END WHERE id = ?", ctx.now, access.role, input.id)] : []),
     ...(input.type === "request" ? [stmt(ctx.db, "UPDATE custom_requests SET updated_at = ? WHERE id = ?", ctx.now, input.id)] : []),
   ]);
+  // A customer's reply on a case nobody owns yet goes to everyone who can pick it up; an owned case has already notified its owner.
+  if (input.type === "case" && access.role === "customer" && access.recipients.length === 0) {
+    await alertStaff(ctx, "support", `Customer replied on ${access.label}`, input.body.slice(0, 140), `/admin/support/${input.id}`);
+  }
   // Someone who wrote in without an account has no inbox here, so a staff reply reaches them by email or not at all.
   // The outcome is reported truthfully so staff know whether the reply was delivered.
   if (input.type === "case" && access.role === "staff") {
@@ -146,6 +151,7 @@ export async function createCase(ctx: Ctx, input: { subject: string; message: st
     stmt(ctx.db, "INSERT INTO messages (id, entity_type, entity_id, sender_id, body, created_at) VALUES (?,'case',?,?,?,?)", newId("msg"), id, ctx.user?.id ?? null, input.message, ctx.now),
     eventStmt(ctx, "case", id, "opened"),
   ]);
+  await alertStaff(ctx, "support", "New support case", `${ref}: ${input.subject}`, `/admin/support/${id}`);
   return { id, ref };
 }
 
@@ -158,20 +164,22 @@ export async function getCase(ctx: Ctx, id: string) {
   if (!c) throw notFound();
   const staff = can(ctx.user, "support");
   if (c.user_id !== ctx.user!.id && !staff) throw notFound();
-  const [thread, requester, assignee, entityRef, events] = await Promise.all([
+  const [thread, requester, assignee, entityRef, events, assignable] = await Promise.all([
     getThread(ctx, "case", id),
     c.user_id && staff ? one<{ name: string; email: string }>(ctx.db, "SELECT name, email FROM users WHERE id = ?", c.user_id) : null,
     c.assigned_to ? one<{ name: string }>(ctx.db, "SELECT name FROM users WHERE id = ?", c.assigned_to) : null,
     c.entity_id ? one<{ ref: string }>(ctx.db, `SELECT ref FROM ${c.entity_type === "booking" ? "bookings" : "orders"} WHERE id = ?`, c.entity_id) : null,
     staff ? all<{ type: string; note: string | null; created_at: number; actor: string | null }>(ctx.db, "SELECT e.type, e.note, e.created_at, u.name AS actor FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.entity_type = 'case' AND e.entity_id = ? ORDER BY e.created_at", id) : [],
+    // Who the case can be handed to: active staff able to work support cases.
+    staff ? staffWith(ctx, "support", 100) : [],
   ]);
   return {
     case: { ...c, contact_name: staff ? c.contact_name : null, contact_email: staff ? c.contact_email : null, assigned_to: staff ? c.assigned_to : null },
-    thread, requester, assignee: assignee?.name ?? null, entityRef: entityRef?.ref ?? null, events, staff,
+    thread, requester, assignee: assignee?.name ?? null, entityRef: entityRef?.ref ?? null, events, staff, assignable,
   };
 }
 
-export async function staffUpdateCase(ctx: Ctx, input: { id: string; action: "assign_me" | "unassign" | "resolve" | "reopen"; resolution: string | null }) {
+export async function staffUpdateCase(ctx: Ctx, input: { id: string; action: "assign_me" | "unassign" | "assign_to" | "resolve" | "reopen"; resolution: string | null; assign_to?: string | null }) {
   const c = await one<{ user_id: string | null; ref: string; status: string }>(ctx.db, "SELECT user_id, ref, status FROM support_cases WHERE id = ?", input.id);
   if (!c) throw notFound();
   const me = ctx.user!.id;
@@ -181,10 +189,20 @@ export async function staffUpdateCase(ctx: Ctx, input: { id: string; action: "as
       stmt(ctx.db, "UPDATE support_cases SET status = 'resolved', resolution = ?, resolved_at = ?, updated_at = ?, assigned_to = COALESCE(assigned_to, ?) WHERE id = ?", input.resolution, ctx.now, ctx.now, me, input.id),
       eventStmt(ctx, "case", input.id, "resolved", input.resolution),
       auditStmt(ctx, "case.resolve", "case", input.id, input.resolution),
-      ...(c.user_id ? [notifyStmt(ctx, c.user_id, "Support case resolved", `Case ${c.ref}: ${input.resolution.slice(0, 140)}`, `/account/support/${input.id}`)] : []),
+      ...(c.user_id ? [notifyStmt(ctx, c.user_id, "Support case resolved", `Case ${c.ref}: ${input.resolution.slice(0, 140)}`, `/account/support/${input.id}`, "support.reply")] : []),
     ]);
   } else if (input.action === "reopen") {
     await ctx.db.batch([stmt(ctx.db, "UPDATE support_cases SET status = 'open', resolved_at = NULL, updated_at = ? WHERE id = ?", ctx.now, input.id), eventStmt(ctx, "case", input.id, "reopened")]);
+  } else if (input.action === "assign_to") {
+    // Hand the case to a colleague: they must be active staff who can work support cases.
+    const to = input.assign_to ? (await staffWith(ctx, "support", 500)).find((s) => s.id === input.assign_to) : null;
+    if (!to) throw bad("Choose an active member of staff who handles support.", { assign_to: "Choose a colleague." });
+    await ctx.db.batch([
+      stmt(ctx.db, "UPDATE support_cases SET assigned_to = ?, updated_at = ? WHERE id = ?", to.id, ctx.now, input.id),
+      eventStmt(ctx, "case", input.id, "assigned", `To ${to.name}`),
+      auditStmt(ctx, "case.assign", "case", input.id, null, { assigned_to: to.id }),
+      ...(to.id !== me ? [notifyStmt(ctx, to.id, "A support case was assigned to you", `Case ${c.ref}`, `/admin/support/${input.id}`, "staff.alert")] : []),
+    ]);
   } else {
     await ctx.db.batch([
       stmt(ctx.db, "UPDATE support_cases SET assigned_to = ?, updated_at = ? WHERE id = ?", input.action === "assign_me" ? me : null, ctx.now, input.id),
@@ -232,6 +250,7 @@ export async function createRequest(ctx: Ctx, input: { kind: "service" | "produc
     ...input.attachment_keys.slice(0, 5).map((key) => stmt(ctx.db, "UPDATE uploads SET entity_type = 'request', entity_id = ? WHERE key = ? AND user_id = ? AND purpose = 'request' AND entity_id IS NULL", id, key, user.id)),
     eventStmt(ctx, "request", id, "submitted"),
   ]);
+  await alertStaff(ctx, "requests", "New custom request", `${ref}: ${input.title}`, `/admin/requests/${id}`);
   return { id, ref };
 }
 

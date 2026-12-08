@@ -1,6 +1,7 @@
 // Staff/admin operations. Every sensitive change writes an audit record with the actor and reason.
 import { revokeSessionsStmt } from "./auth";
 import { all, auditStmt, bad, conflict, like, newId, notFound, notifyStmt, one, page, parseJson, run, stmt, type Ctx, type StaffRole, requireCap } from "./core";
+import { settleHeldFor } from "./payments";
 import { slugify, toCsv } from "./retail";
 import { RETAIL_GATES, SERVICE_GATES, SETTING_DEFS, emailConfigured, getSettings, retailReadiness, servicesReadiness, stripeConfigured, type SettingDef, type SettingKey } from "./settings";
 
@@ -31,7 +32,9 @@ export async function overview(ctx: Ctx) {
         (SELECT COUNT(*) FROM support_cases WHERE status != 'resolved') AS cases_open,
         (SELECT COUNT(*) FROM custom_requests WHERE status = 'new') AS requests_new,
         (SELECT COUNT(*) FROM reviews WHERE reported_at IS NOT NULL AND status = 'published' AND moderated_by IS NULL) AS reviews_reported,
-        (SELECT COUNT(*) FROM documents WHERE status = 'submitted') AS documents_pending,
+        (SELECT COUNT(*) FROM documents WHERE status = 'submitted' AND removed_at IS NULL) AS documents_pending,
+        (SELECT COUNT(*) FROM provider_profiles WHERE payout_hold_reason IS NOT NULL) AS providers_on_payout_hold,
+        ((SELECT COUNT(*) FROM bookings WHERE status = 'cancelled' AND paid_pence + tip_pence - refunded_pence > 0) + (SELECT COUNT(*) FROM orders WHERE status = 'cancelled' AND paid_pence - refunded_pence > 0)) AS cancelled_unrefunded,
         (SELECT COUNT(*) FROM provider_categories WHERE status = 'approved' AND expires_at IS NOT NULL AND expires_at < ?2) AS approvals_expiring`,
       ctx.now - 30 * 86_400_000, soon),
     all<{ status: string; n: number }>(ctx.db, "SELECT status, COUNT(*) AS n FROM bookings GROUP BY status"),
@@ -146,7 +149,7 @@ export async function listApplications(ctx: Ctx, input: { kind: "provider" | "dr
   const items = await all<{ user_id: string; name: string; email: string; status: string; submitted_at: number; docs_pending: number; extra: number | null }>(
     ctx.db,
     `SELECT p.user_id, ${nameCol} AS name, u.email, p.status, p.submitted_at,
-      (SELECT COUNT(*) FROM documents d WHERE d.user_id = p.user_id AND d.context = '${input.kind}' AND d.status = 'submitted') AS docs_pending,
+      (SELECT COUNT(*) FROM documents d WHERE d.user_id = p.user_id AND d.context = '${input.kind}' AND d.status = 'submitted' AND d.removed_at IS NULL) AS docs_pending,
       ${input.kind === "provider" ? "(SELECT COUNT(*) FROM provider_categories x WHERE x.provider_id = p.user_id AND x.status = 'pending')" : "p.is_staff_shopper"} AS extra
      FROM ${table} p JOIN users u ON u.id = p.user_id ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY p.status = 'pending' DESC, p.submitted_at DESC LIMIT ? OFFSET ?`,
     ...args, pg.limit + 1, pg.offset);
@@ -157,16 +160,19 @@ export async function getApplication(ctx: Ctx, kind: "provider" | "driver", user
   requireCap(ctx, "applications");
   const profile = await one<Record<string, unknown> & { status: string; areas: string }>(ctx.db, `SELECT * FROM ${kind === "provider" ? "provider_profiles" : "driver_profiles"} WHERE user_id = ?`, userId);
   if (!profile) throw notFound();
-  const [user, documents, categories, listings, history] = await Promise.all([
+  const [user, documents, removedDocuments, categories, listings, history] = await Promise.all([
     one<{ name: string; email: string; phone: string | null; status: string; created_at: number }>(ctx.db, "SELECT name, email, phone, status, created_at FROM users WHERE id = ?", userId),
     all<{ id: string; kind: string; status: string; expires_at: number | null; note: string | null; created_at: number; upload_key: string; filename: string | null }>(
-      ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = ? ORDER BY d.created_at DESC", userId, kind),
+      ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = ? AND d.removed_at IS NULL ORDER BY d.created_at DESC LIMIT 100", userId, kind),
+    // Documents the applicant withdrew: the file is gone, the record and any reviewer's note remain.
+    all<{ id: string; kind: string; status: string; note: string | null; created_at: number; removed_at: number }>(
+      ctx.db, "SELECT id, kind, status, note, created_at, removed_at FROM documents WHERE user_id = ? AND context = ? AND removed_at IS NOT NULL ORDER BY removed_at DESC LIMIT 50", userId, kind),
     kind === "provider" ? all<{ category_id: string; name: string; status: string; expires_at: number | null; note: string | null; regulated: number; required_checks: string | null }>(
       ctx.db, "SELECT x.category_id, c.name, x.status, x.expires_at, x.note, c.regulated, c.required_checks FROM provider_categories x JOIN categories c ON c.id = x.category_id WHERE x.provider_id = ? ORDER BY c.sort", userId) : [],
     kind === "provider" ? all<{ id: string; title: string; status: string }>(ctx.db, "SELECT id, title, status FROM listings WHERE provider_id = ? ORDER BY updated_at DESC LIMIT 50", userId) : [],
     all<{ action: string; reason: string | null; created_at: number; actor: string | null }>(ctx.db, "SELECT a.action, a.reason, a.created_at, u.name AS actor FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id WHERE a.entity_type = ? AND a.entity_id = ? ORDER BY a.created_at DESC LIMIT 50", kind, userId),
   ]);
-  return { kind, profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, user: user!, documents, categories, listings, history, now: ctx.now };
+  return { kind, profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, user: user!, documents, removedDocuments, categories, listings, history, now: ctx.now };
 }
 
 const REVIEW_STATUS = { approve: "approved", reject: "rejected", suspend: "suspended", reinstate: "approved" } as const;
@@ -191,7 +197,7 @@ export async function reviewProvider(ctx: Ctx, input: { user_id: string; action:
     // Suspended or rejected providers must not hold live offers.
     ...(status !== "approved" ? [stmt(ctx.db, "UPDATE booking_offers SET status = 'withdrawn', responded_at = ? WHERE provider_id = ? AND status IN ('pending','queued')", ctx.now, input.user_id)] : []),
     auditStmt(ctx, `provider.${input.action}`, "provider", input.user_id, input.reason),
-    notifyStmt(ctx, input.user_id, titles[status], input.reason, "/provider"),
+    notifyStmt(ctx, input.user_id, titles[status], input.reason, "/provider", "application.decision"),
   ]);
   return {};
 }
@@ -206,17 +212,19 @@ export async function reviewProviderCategory(ctx: Ctx, input: { user_id: string;
   await ctx.db.batch([
     stmt(ctx.db, "UPDATE provider_categories SET status = ?, expires_at = ?, note = ?, reviewed_by = ?, reviewed_at = ? WHERE provider_id = ? AND category_id = ?", input.status, expires, input.note, ctx.user!.id, ctx.now, input.user_id, input.category_id),
     auditStmt(ctx, "provider.category_review", "provider", input.user_id, input.note, { category: input.category_id, status: input.status, expires }),
-    notifyStmt(ctx, input.user_id, `${row.name}: ${input.status === "approved" ? "approved" : input.status === "rejected" ? "not approved" : "under review"}`, input.note, "/provider"),
+    notifyStmt(ctx, input.user_id, `${row.name}: ${input.status === "approved" ? "approved" : input.status === "rejected" ? "not approved" : "under review"}`, input.note, "/provider", input.status === "pending" ? null : "application.decision"),
   ]);
   return {};
 }
 
 export async function reviewDocument(ctx: Ctx, input: { id: string; status: "accepted" | "rejected"; note: string | null }) {
-  const d = await one<{ user_id: string; context: string; kind: string }>(ctx.db, "SELECT user_id, context, kind FROM documents WHERE id = ?", input.id);
+  const d = await one<{ user_id: string; context: string; kind: string }>(ctx.db, "SELECT user_id, context, kind FROM documents WHERE id = ? AND removed_at IS NULL", input.id);
   if (!d) throw notFound();
   if (input.status === "rejected" && !input.note) throw bad("Say why the document was rejected.", { note: "Required." });
+  // Guarded so a document the applicant withdraws at the same moment is never recorded as accepted.
+  const changed = await run(ctx.db, "UPDATE documents SET status = ?, note = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND removed_at IS NULL", input.status, input.note, ctx.user!.id, ctx.now, input.id);
+  if (!changed) throw conflict("The applicant has just removed this document.");
   await ctx.db.batch([
-    stmt(ctx.db, "UPDATE documents SET status = ?, note = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?", input.status, input.note, ctx.user!.id, ctx.now, input.id),
     auditStmt(ctx, "document.review", d.context, d.user_id, input.note, { document: input.id, status: input.status }),
     ...(input.status === "rejected" ? [notifyStmt(ctx, d.user_id, "A document needs replacing", input.note, d.context === "provider" ? "/provider" : "/driver")] : []),
   ]);
@@ -236,8 +244,35 @@ export async function reviewDriver(ctx: Ctx, input: { user_id: string; action: k
       status, input.reason, ctx.now, ctx.user!.id, status, expires, status, ctx.now, input.user_id),
     ...(status !== "approved" ? [stmt(ctx.db, "UPDATE order_offers SET status = 'withdrawn', responded_at = ? WHERE driver_id = ? AND status = 'offered'", ctx.now, input.user_id)] : []),
     auditStmt(ctx, `driver.${input.action}`, "driver", input.user_id, input.reason, { checks_expire_at: expires }),
-    notifyStmt(ctx, input.user_id, titles[status], input.reason, "/driver"),
+    notifyStmt(ctx, input.user_id, titles[status], input.reason, "/driver", "application.decision"),
   ]);
+  return {};
+}
+
+/**
+ * Hold, or release, every transfer to one provider (e.g. while a complaint is investigated). The reason is stored,
+ * shown to the provider and audited. Releasing moves no money by itself: each held booking is settled again and
+ * still has to meet every prerequisite.
+ */
+export async function setProviderPayoutHold(ctx: Ctx, input: { user_id: string; hold: boolean; reason: string }) {
+  const p = await one<{ payout_hold_reason: string | null }>(ctx.db, "SELECT payout_hold_reason FROM provider_profiles WHERE user_id = ?", input.user_id);
+  if (!p) throw notFound();
+  if (input.hold) {
+    const changed = await run(ctx.db, "UPDATE provider_profiles SET payout_hold_reason = ?, payout_hold_at = ?, payout_hold_by = ?, updated_at = ? WHERE user_id = ? AND payout_hold_reason IS NULL", input.reason, ctx.now, ctx.user!.id, ctx.now, input.user_id);
+    if (!changed) throw conflict("Payouts to this provider are already on hold. Release the hold to change the reason.");
+    await ctx.db.batch([
+      auditStmt(ctx, "provider.payout_hold", "provider", input.user_id, input.reason),
+      notifyStmt(ctx, input.user_id, "Your payouts are on hold", input.reason, "/provider/earnings"),
+    ]);
+    return {};
+  }
+  const changed = await run(ctx.db, "UPDATE provider_profiles SET payout_hold_reason = NULL, payout_hold_at = NULL, payout_hold_by = NULL, updated_at = ? WHERE user_id = ? AND payout_hold_reason IS NOT NULL", ctx.now, input.user_id);
+  if (!changed) throw conflict("Payouts to this provider are not on hold.");
+  await ctx.db.batch([
+    auditStmt(ctx, "provider.payout_release", "provider", input.user_id, input.reason, { held_for: p.payout_hold_reason }),
+    notifyStmt(ctx, input.user_id, "Your payouts are no longer on hold", input.reason, "/provider/earnings"),
+  ]);
+  await settleHeldFor(ctx, input.user_id);
   return {};
 }
 
@@ -296,7 +331,34 @@ export async function moveCategory(ctx: Ctx, input: { id: string; direction: "up
   const j = input.direction === "up" ? i - 1 : i + 1;
   if (j < 0 || j >= siblings.length) return {};
   [siblings[i], siblings[j]] = [siblings[j], siblings[i]];
-  await ctx.db.batch(siblings.map((s, n) => stmt(ctx.db, "UPDATE categories SET sort = ? WHERE id = ?", n * 10, s.id)));
+  await ctx.db.batch([...siblings.map((s, n) => stmt(ctx.db, "UPDATE categories SET sort = ? WHERE id = ?", n * 10, s.id)), auditStmt(ctx, "category.move", "category", input.id, null, { direction: input.direction })]);
+  return {};
+}
+
+/**
+ * Delete a category that nothing has ever used. One with subcategories, listings, products, bookings or
+ * provider approvals is switched off instead, so historical records keep their reference.
+ */
+export async function deleteCategory(ctx: Ctx, input: { id: string }) {
+  const cat = await one<{ name: string; children: number; listings: number; products: number; bookings: number; approvals: number }>(
+    ctx.db,
+    `SELECT c.name, (SELECT COUNT(*) FROM categories x WHERE x.parent_id = c.id) AS children, (SELECT COUNT(*) FROM listings l WHERE l.category_id = c.id) AS listings,
+      (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS products, (SELECT COUNT(*) FROM bookings b WHERE b.category_id = c.id) AS bookings,
+      (SELECT COUNT(*) FROM provider_categories pc WHERE pc.category_id = c.id) AS approvals FROM categories c WHERE c.id = ?`,
+    input.id);
+  if (!cat) throw notFound();
+  const used = [cat.children && "subcategories", cat.listings && "listings", cat.products && "products", cat.bookings && "bookings", cat.approvals && "provider applications"].filter(Boolean);
+  if (used.length) throw conflict(`"${cat.name}" is used by ${used.join(", ")} and can't be deleted. Switch it off instead to hide it.`);
+  try {
+    await ctx.db.batch([
+      stmt(ctx.db, "DELETE FROM categories WHERE id = ?", input.id),
+      auditStmt(ctx, "category.delete", "category", input.id, null, { name: cat.name }),
+    ]);
+  } catch (e) {
+    // Something started using it between the check and the delete: the foreign keys refuse, nothing is lost.
+    if (String(e).includes("FOREIGN KEY")) throw conflict(`"${cat.name}" has just been used and can't be deleted. Switch it off instead.`);
+    throw e;
+  }
   return {};
 }
 
@@ -400,7 +462,8 @@ export async function updateSetting(ctx: Ctx, input: { key: string; value: strin
     } else {
       const n = Number(input.value);
       if (!Number.isSafeInteger(n) || n < 0 || n > 10_000_000) throw bad("Enter a valid amount.", { value: "Invalid value." });
-      if (def.type === "int" && (n < 1 || n > 1440)) throw bad("Enter a number of minutes between 1 and 1440.", { value: "1–1440." });
+      const max = def.max ?? 1440;
+      if (def.type === "int" && (n < 1 || n > max)) throw bad(`Enter a number of ${def.unit ?? "minutes"} between 1 and ${max}.`, { value: `1–${max}.` });
       value = n;
     }
   }
@@ -486,18 +549,50 @@ export async function listLedger(ctx: Ctx, input: { type?: string | null; q?: st
 
 export async function financeExceptions(ctx: Ctx) {
   requireCap(ctx, "finance");
-  const [refunds, transfers, alerts, earnings] = await Promise.all([
+  const [refunds, transfers, alerts, earnings, failedTransfers, mismatches, unrefunded] = await Promise.all([
     all<{ id: string; amount_pence: number; reason: string; error: string | null; created_at: number; entity_type: string; entity_id: string }>(
       ctx.db, "SELECT r.id, r.amount_pence, r.reason, r.error, r.created_at, p.entity_type, p.entity_id FROM refunds r JOIN payments p ON p.id = r.payment_id WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 50"),
-    all<{ id: string; ref: string; provider: string; error: string | null; amount_pence: number | null }>(
-      ctx.db, "SELECT b.id, b.ref, p.display_name AS provider, t.error, t.amount_pence FROM bookings b JOIN provider_profiles p ON p.user_id = b.provider_id LEFT JOIN transfers t ON t.booking_id = b.id WHERE b.transfer_status = 'blocked' ORDER BY b.completed_at DESC LIMIT 50"),
+    // `error` is what is holding the transfer now: the stored hold reason, or failing that the last Stripe error.
+    all<{ id: string; ref: string; provider: string; provider_id: string; error: string | null; hold_reason: string | null; provider_hold: string | null; amount_pence: number | null }>(
+      ctx.db,
+      `SELECT b.id, b.ref, p.display_name AS provider, p.user_id AS provider_id, COALESCE(b.transfer_hold_reason, t.error) AS error, b.transfer_hold_reason AS hold_reason, p.payout_hold_reason AS provider_hold, t.amount_pence
+       FROM bookings b JOIN provider_profiles p ON p.user_id = b.provider_id LEFT JOIN transfers t ON t.booking_id = b.id WHERE b.transfer_status = 'blocked' ORDER BY b.completed_at DESC LIMIT 50`),
     all<{ action: string; entity_type: string | null; entity_id: string | null; reason: string | null; meta: string | null; created_at: number }>(
       ctx.db, "SELECT action, entity_type, entity_id, reason, meta, created_at FROM audit_log WHERE action IN ('payment.mismatch','refund.incomplete','transfer.reversal_failed','payment.dispute_opened','refund.failed','booking.refund_failed','order.refund_failed') ORDER BY created_at DESC LIMIT 50"),
-    all<{ id: string; type: string; amount_pence: number; status: string; settlement_ref: string | null; created_at: number; driver: string; ref: string }>(
-      ctx.db, "SELECT e.id, e.type, e.amount_pence, e.status, e.settlement_ref, e.created_at, d.legal_name AS driver, o.ref FROM driver_earnings e JOIN driver_profiles d ON d.user_id = e.driver_id JOIN orders o ON o.id = e.order_id ORDER BY e.status, e.created_at DESC LIMIT 200"),
+    all<{ id: string; order_id: string; type: string; amount_pence: number; status: string; settlement_ref: string | null; created_at: number; driver: string; ref: string }>(
+      ctx.db, "SELECT e.id, e.order_id, e.type, e.amount_pence, e.status, e.settlement_ref, e.created_at, d.legal_name AS driver, o.ref FROM driver_earnings e JOIN driver_profiles d ON d.user_id = e.driver_id JOIN orders o ON o.id = e.order_id ORDER BY e.status, e.created_at DESC LIMIT 200"),
+    // Transfers Stripe refused, and attempts that never recorded an outcome (still "pending" after ten minutes).
+    all<{ id: string; booking_id: string; ref: string; provider: string; amount_pence: number; status: string; attempts: number; error: string | null; updated_at: number }>(
+      ctx.db,
+      `SELECT t.id, t.booking_id, b.ref, p.display_name AS provider, t.amount_pence, t.status, t.attempts, t.error, t.updated_at
+       FROM transfers t JOIN bookings b ON b.id = t.booking_id JOIN provider_profiles p ON p.user_id = t.provider_id
+       WHERE t.status = 'failed' OR (t.status = 'pending' AND t.updated_at < ?) ORDER BY t.updated_at DESC LIMIT 50`,
+      ctx.now - 10 * 60_000),
+    // Checkout sessions Stripe reported as paid for a different amount or currency than was asked for. The payment is
+    // never applied to the booking or order, so money may be sitting at Stripe that the customer is owed back.
+    all<{ payment_id: string; kind: string; entity_type: string; entity_id: string; ref: string | null; expected_pence: number; expected_currency: string; received_pence: number | null; received_currency: string | null; payment_status: string; stripe_session_id: string | null; occurrences: number; created_at: number }>(
+      ctx.db,
+      `SELECT p.id AS payment_id, p.kind, p.entity_type, p.entity_id, COALESCE(b.ref, o.ref) AS ref, p.amount_pence AS expected_pence, p.currency AS expected_currency,
+        json_extract(a.meta, '$.received') AS received_pence, json_extract(a.meta, '$.currency') AS received_currency, p.status AS payment_status, p.stripe_session_id,
+        COUNT(*) AS occurrences, MAX(a.created_at) AS created_at
+       FROM audit_log a JOIN payments p ON p.id = a.entity_id
+       LEFT JOIN bookings b ON p.entity_type = 'booking' AND b.id = p.entity_id LEFT JOIN orders o ON p.entity_type = 'order' AND o.id = p.entity_id
+       WHERE a.action = 'payment.mismatch' AND a.entity_type = 'payment' GROUP BY p.id ORDER BY MAX(a.created_at) DESC LIMIT 50`),
+    // Cancelled bookings and orders still holding the customer's money: the automatic refund failed or was incomplete.
+    all<{ entity_type: "booking" | "order"; entity_id: string; ref: string; paid_pence: number; refunded_pence: number; outstanding_pence: number; cancel_reason: string | null; cancelled_at: number | null }>(
+      ctx.db,
+      `SELECT * FROM (
+        SELECT 'booking' AS entity_type, b.id AS entity_id, b.ref, b.paid_pence + b.tip_pence AS paid_pence, b.refunded_pence, b.paid_pence + b.tip_pence - b.refunded_pence AS outstanding_pence, b.cancel_reason,
+          (SELECT MAX(e.created_at) FROM events e WHERE e.entity_type = 'booking' AND e.entity_id = b.id AND e.type = 'cancelled') AS cancelled_at
+        FROM bookings b WHERE b.status = 'cancelled' AND b.paid_pence + b.tip_pence - b.refunded_pence > 0
+        UNION ALL
+        SELECT 'order', o.id, o.ref, o.paid_pence, o.refunded_pence, o.paid_pence - o.refunded_pence, o.cancel_reason,
+          (SELECT MAX(e.created_at) FROM events e WHERE e.entity_type = 'order' AND e.entity_id = o.id AND e.type = 'cancelled')
+        FROM orders o WHERE o.status = 'cancelled' AND o.paid_pence - o.refunded_pence > 0
+       ) ORDER BY cancelled_at DESC LIMIT 50`),
   ]);
   const settings = await getSettings(ctx.db);
-  return { refunds, transfers, alerts, earnings, settlementEnabled: settings.driver_settlement_enabled };
+  return { refunds, transfers, alerts, earnings, failedTransfers, mismatches, unrefundedCancellations: unrefunded, settlementEnabled: settings.driver_settlement_enabled };
 }
 
 /** Record that a driver was paid outside the platform (e.g. bank transfer). This moves no money itself. */

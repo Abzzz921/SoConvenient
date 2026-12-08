@@ -5,7 +5,7 @@ import { durationLabel, gbp, londonParts } from "~/shared/format";
 import { hourlyLabour } from "~/shared/pricing";
 import type { ListingCardData } from "./cards";
 import { useRoot } from "./shell";
-import { ActionForm, Check, Choice, DialogButton, Field, FieldError, MoneyField, Notice, Panel, SelectField, SubmitButton, TextareaField, Uploader, api } from "./ui";
+import { ActionForm, Check, Choice, DialogButton, Field, FieldError, MoneyField, Notice, SelectField, SubmitButton, TextareaField, Uploader, api } from "./ui";
 
 export interface AddressOption { id: string; label: string | null; line1: string; line2?: string | null; city: string; postcode: string; notes?: string | null }
 
@@ -76,8 +76,9 @@ export function BookingForm({ listing, categories, initialCategory, addresses, n
       <div className="split split-wide">
         <div className="stack stack-l">
           {!manual && categories && (
-            <Panel title="What do you need?">
-              <div className="stack">
+            <>
+              <section className="stack">
+                <h2>What do you need?</h2>
                 <SelectField name="category_choice" label="Category" value={categoryId} onChange={(e) => setCategoryId(e.target.value)} required>
                   <option value="">Choose a category</option>
                   {categories.map((c) => <option key={c.id} value={c.id}>{c.parent ? `${c.parent} — ` : ""}{c.name}</option>)}
@@ -92,57 +93,57 @@ export function BookingForm({ listing, categories, initialCategory, addresses, n
                 </fieldset>
                 {basis !== "quote" && (
                   <MoneyField name="max_price_gbp" label={basis === "hourly" ? "Highest hourly rate you agree to pay" : "Highest price you agree to pay"} value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} required
-                    hint="We only offer your job to providers at or below this. You're never matched above it." />
+                    hint="Your job is only offered to providers at or below this." />
                 )}
-              </div>
-            </Panel>
+              </section>
+              <hr />
+            </>
           )}
 
-          <Panel title="When?">
-            <div className="stack">
-              <div className="choices">
-                <Choice name="timing_choice" value="scheduled" title="Pick a date and time" checked={effectiveTiming === "scheduled"} onChange={() => { setTiming("scheduled"); setUrgent(false); }} />
-                <Choice name="timing_choice" value="asap" title="As soon as possible" checked={effectiveTiming === "asap"} onChange={() => setTiming("asap")}>Offered to providers who are online now.</Choice>
+          <section className="stack">
+            <h2>When?</h2>
+            <div className="choices">
+              <Choice name="timing_choice" value="scheduled" title="Pick a date and time" checked={effectiveTiming === "scheduled"} onChange={() => { setTiming("scheduled"); setUrgent(false); }} />
+              <Choice name="timing_choice" value="asap" title="As soon as possible" checked={effectiveTiming === "asap"} onChange={() => setTiming("asap")}>Offered to providers who are online now.</Choice>
+            </div>
+            {effectiveTiming === "scheduled" && (
+              <div className="fields-2">
+                <Field name="date" label="Date" type="date" min={today} max={maxDate} value={date} onChange={(e) => setDate(e.target.value)} required />
+                <Field name="time" label="Start time" type="time" step={900} value={time} onChange={(e) => setTime(e.target.value)} required hint="UK time" />
               </div>
-              {effectiveTiming === "scheduled" && (
-                <div className="fields-2">
-                  <Field name="date" label="Date" type="date" min={today} max={maxDate} value={date} onChange={(e) => setDate(e.target.value)} required />
-                  <Field name="time" label="Start time" type="time" step={900} value={time} onChange={(e) => setTime(e.target.value)} required hint="UK time" />
-                </div>
-              )}
-              {(!manual || listing?.urgent_available === 1) && (
-                <label className="check">
-                  <input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
-                  <span><b>This is urgent</b><br /><span className="small muted">Goes only to providers who take urgent jobs, with a shorter time to respond{listing?.urgent_price_pence != null ? `. Urgent price: ${gbp(listing.urgent_price_pence)}${unit}` : ""}.</span></span>
-                </label>
-              )}
-              {basis === "hourly" && (
-                <SelectField name="hours_choice" label="How long do you need?" value={hoursX2} onChange={(e) => setHoursX2(Number(e.target.value))}>
-                  {Array.from({ length: 25 - minX2 }, (_, i) => minX2 + i).map((n) => <option key={n} value={n}>{durationLabel(n * 30)}</option>)}
-                </SelectField>
-              )}
-            </div>
-          </Panel>
+            )}
+            {(!manual || listing?.urgent_available === 1) && (
+              <label className="check">
+                <input type="checkbox" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
+                <span><b>This is urgent</b><br /><span className="small muted">Goes only to providers who take urgent jobs, with a shorter time to respond{listing?.urgent_price_pence != null ? `. Urgent price: ${gbp(listing.urgent_price_pence)}${unit}` : ""}.</span></span>
+              </label>
+            )}
+            {basis === "hourly" && (
+              <SelectField name="hours_choice" label="How long do you need?" value={hoursX2} onChange={(e) => setHoursX2(Number(e.target.value))}>
+                {Array.from({ length: 25 - minX2 }, (_, i) => minX2 + i).map((n) => <option key={n} value={n}>{durationLabel(n * 30)}</option>)}
+              </SelectField>
+            )}
+          </section>
+          <hr />
 
-          <Panel title="Where?">
-            <div className="stack">
-              {addresses.length > 0 ? (
-                <SelectField name="address_choice" label="Address for the job" value={addressId} onChange={(e) => setAddressId(e.target.value)}>
-                  {addresses.map((a) => <option key={a.id} value={a.id}>{addressLabel(a)}</option>)}
-                </SelectField>
-              ) : <p className="muted">Add the address where the work will take place.</p>}
-              <FieldError name="address_id" />
-              <div><DialogButton label={addresses.length ? "Use a different address" : "Add an address"} title="Add an address">{(close) => <AddressForm onDone={(id) => { setAddressId(id); close(); }} />}</DialogButton></div>
-              <p className="small muted">Your full address is shared with a provider only after they accept the job.</p>
-            </div>
-          </Panel>
+          <section className="stack">
+            <h2>Where?</h2>
+            {addresses.length > 0 ? (
+              <SelectField name="address_choice" label="Address for the job" value={addressId} onChange={(e) => setAddressId(e.target.value)}>
+                {addresses.map((a) => <option key={a.id} value={a.id}>{addressLabel(a)}</option>)}
+              </SelectField>
+            ) : <p className="muted">Add the address where the work will take place.</p>}
+            <FieldError name="address_id" />
+            <div><DialogButton label={addresses.length ? "Use a different address" : "Add an address"} title="Add an address">{(close) => <AddressForm onDone={(id) => { setAddressId(id); close(); }} />}</DialogButton></div>
+            <p className="small muted">Your full address is shared with a provider only after they accept the job.</p>
+          </section>
+          <hr />
 
-          <Panel title="Describe the job">
-            <div className="stack">
-              <TextareaField name="description" label="What needs doing?" required maxLength={3000} placeholder="The more detail, the better the provider can prepare." />
-              <div className="field"><span className="label">Photos (optional)</span><Uploader name="photo_keys" purpose="booking_photo" multiple label="Add photos" /></div>
-            </div>
-          </Panel>
+          <section className="stack">
+            <h2>Describe the job</h2>
+            <TextareaField name="description" label="What needs doing?" required maxLength={3000} placeholder="Include anything the provider needs to know to prepare." />
+            <div className="field"><span className="label">Photos (optional)</span><Uploader name="photo_keys" purpose="booking_photo" multiple label="Add photos" /></div>
+          </section>
         </div>
 
         <aside className="sticky">
@@ -169,7 +170,7 @@ export function BookingForm({ listing, categories, initialCategory, addresses, n
               {" "}I've read the <Link className="link" to="/policies" target="_blank">policies</Link>.
             </Check>
             {!servicesOpen && <Notice icon="info">Bookings haven't opened yet, so requests can't be sent at the moment.</Notice>}
-            <SubmitButton className="btn btn-cobalt btn-l btn-block" disabled={!servicesOpen || !addressId}>Send request</SubmitButton>
+            <SubmitButton className="btn btn-block" disabled={!servicesOpen || !addressId}>Send request</SubmitButton>
             <p className="small muted">Nothing is charged now. You pay only after a provider accepts{basis === "quote" ? " and you approve their quote" : ""}.</p>
           </div>
         </aside>

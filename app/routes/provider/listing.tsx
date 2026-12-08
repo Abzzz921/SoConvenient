@@ -43,9 +43,9 @@ export default function ProviderListing() {
   const d = useLoaderData<typeof loader>();
   const l = d.listing;
   return (
-    <div className="stack stack-l theme-services">
+    <div className="stack stack-l">
       <PageHead back="/provider/listings" backLabel="Listings" title={l ? l.title : "New listing"}
-        sub={l ? `Last updated ${fmtDate(l.updated_at)}` : "Saved as a draft first. Nothing is shown to customers until you publish it."}
+        sub={l ? `Last updated ${fmtDate(l.updated_at)}` : "Saved as a draft. Customers see nothing until you publish it."}
         actions={l ? <StatusBadge status={l.status} /> : undefined} />
       {l && <Visibility listing={l} categoryOk={d.categoryOk} />}
       {d.categories.length === 0 && (
@@ -62,19 +62,16 @@ function Visibility({ listing: l, categoryOk }: { listing: ListingRow; categoryO
     return <Notice tone="error"><b>Suspended by SoConvenient.</b>{l.moderation_note ? ` ${l.moderation_note}` : ""} This listing is hidden and can't be edited or published. <Link className="link" to="/support">Contact support</Link></Notice>;
   }
   return (
-    <Panel title="Visibility">
-      <div className="stack">
+    <Panel title="Visibility" actions={l.status === "published"
+      ? <ActionButton action="listing.publish" body={{ id: l.id, publish: false }} className="btn btn-secondary btn-s" confirm="Unpublish this listing? Customers won't be able to find or book it until you publish it again." confirmLabel="Unpublish" success="Listing unpublished.">Unpublish</ActionButton>
+      : <ActionButton action="listing.publish" body={{ id: l.id, publish: true }} className="btn btn-s" success="Listing published." disabled={!categoryOk}>Publish listing</ActionButton>}>
+      <div className="stack stack-s">
         {l.status === "published"
           ? categoryOk
-            ? <Notice tone="ok">Published. Customers can find this listing.</Notice>
+            ? <p className="small soft">Published. Customers can find this listing.</p>
             : <Notice tone="warn">Published, but hidden from customers because your approval for its category is missing or has expired.</Notice>
-          : <Notice icon="eye">Draft. Customers can't see this listing yet.</Notice>}
+          : <p className="small soft">Draft. Customers can't see this listing yet.</p>}
         {l.moderation_note && <p className="small soft">Note from SoConvenient: {l.moderation_note}</p>}
-        <div className="row">
-          {l.status === "published"
-            ? <ActionButton action="listing.publish" body={{ id: l.id, publish: false }} className="btn btn-secondary" confirm="Unpublish this listing? Customers won't be able to find or book it until you publish it again." confirmLabel="Unpublish" success="Listing unpublished.">Unpublish</ActionButton>
-            : <ActionButton action="listing.publish" body={{ id: l.id, publish: true }} className="btn btn-cobalt" success="Listing published." disabled={!categoryOk}>Publish listing</ActionButton>}
-        </div>
       </div>
     </Panel>
   );
@@ -94,7 +91,7 @@ function Editor({ d }: { d: Data }) {
 
   return (
     <Panel title={l ? "Listing details" : "Describe your service"}>
-      <ActionForm<{ id: string }> action="listing.save" extra={{ id: l?.id ?? "" }} submit={l ? "Save changes" : "Save draft"} submitClass="btn btn-cobalt" disabled={locked || d.categories.length === 0}
+      <ActionForm<{ id: string }> action="listing.save" extra={{ id: l?.id ?? "" }} submit={l ? "Save changes" : "Save draft"} disabled={locked || d.categories.length === 0}
         footer={<Link className="btn btn-ghost" to="/provider/listings">{l ? "Back to listings" : "Cancel"}</Link>}
         onDone={(res) => {
           if (l) toast("Listing saved.");
@@ -156,7 +153,15 @@ function Editor({ d }: { d: Data }) {
 
         <div className="field">
           <span className="label">Photo</span>
-          {l?.image_key && <div className="thumb thumb-m"><img src={fileUrl(l.image_key)} alt="Current listing photo" /></div>}
+          {l?.image_key && (
+            <div className="row">
+              <div className="thumb thumb-m"><img src={fileUrl(l.image_key)} alt="Current listing photo" /></div>
+              {!locked && (
+                <ActionButton action="listing.photo.remove" body={{ id: l.id }} className="btn btn-ghost btn-s" title="Remove photo" confirmLabel="Remove photo"
+                  confirm="The photo is taken off this listing. Changes you haven't saved in the form are lost." success="Photo removed.">Remove photo</ActionButton>
+              )}
+            </div>
+          )}
           <Uploader name="image_key" purpose="listing" label={l?.image_key ? "Replace the photo" : "Add a photo"} hint="Optional. Use your own photo of your work — JPEG, PNG or WebP, up to 8 MB." />
           <FieldError name="image_key" />
         </div>

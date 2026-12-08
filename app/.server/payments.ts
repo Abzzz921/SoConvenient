@@ -6,7 +6,7 @@
 // or signed by, Stripe — never from a browser redirect.
 import Stripe from "stripe";
 import { percentOf, COMMISSION_PERCENT } from "~/shared/pricing";
-import { AppError, all, audit, auditStmt, bad, conflict, eventStmt, ledgerStmt, newId, notFound, notifyStmt, one, parseJson, run, stmt, unavailable, type Ctx } from "./core";
+import { AppError, alertStaff, all, audit, auditStmt, bad, conflict, eventStmt, ledgerStmt, newId, notFound, notifyStmt, one, parseJson, run, stmt, unavailable, type Ctx } from "./core";
 import { getSettings, stripeConfigured } from "./settings";
 
 export interface PaymentRow {
@@ -150,7 +150,7 @@ export async function applySession(ctx: Ctx, session: Stripe.Checkout.Session): 
     const b = await one<{ status: string; provider_id: string | null; ref: string; total_pence: number | null; paid_pence: number; refunded_pence: number }>(ctx.db, "SELECT status, provider_id, ref, total_pence, paid_pence, refunded_pence FROM bookings WHERE id = ?", payment.entity_id);
     if (b?.status === "cancelled") await refundEntity(ctx, "booking", payment.entity_id, payment.amount_pence, "Payment arrived after cancellation", `late:${payment.id}`, null);
     else if (b) {
-      if (b.provider_id) await notifyStmt(ctx, b.provider_id, "Booking paid", `Booking ${b.ref} is paid and confirmed.`, `/provider/jobs/${payment.entity_id}`).run();
+      if (b.provider_id) await notifyStmt(ctx, b.provider_id, "Booking paid", `Booking ${b.ref} is paid and confirmed.`, `/provider/jobs/${payment.entity_id}`, "payment.received").run();
       const excess = b.paid_pence - b.refunded_pence - (b.total_pence ?? 0);
       if (excess > 0) await refundEntity(ctx, "booking", payment.entity_id, excess, "Overpayment returned", `overpay:${payment.id}`, null);
       // An extra payment can be the last thing a confirmed job was waiting for before the provider is paid.
@@ -272,7 +272,10 @@ export async function refundEntity(ctx: Ctx, entityType: "booking" | "order", en
     }
   }
   if (entityType === "booking" && refunded > 0) await reverseTransferFor(ctx, entityId, refunded, key);
-  if (left > 0) await audit({ ...ctx, user: null }, "refund.incomplete", entityType, entityId, reason, { requested: amountPence, refunded });
+  if (left > 0) {
+    await audit({ ...ctx, user: null }, "refund.incomplete", entityType, entityId, reason, { requested: amountPence, refunded });
+    await alertStaff(ctx, "refunds", "A refund did not complete", `A ${entityType} refund is still owed to the customer: ${reason}`, "/admin/finance");
+  }
   return { refundedPence: refunded, complete: left <= 0 };
 }
 
@@ -306,23 +309,30 @@ export async function settleBooking(ctx: Ctx, bookingId: string): Promise<{ stat
   const b = await one<SettleBooking>(ctx.db, "SELECT * FROM bookings WHERE id = ?", bookingId);
   if (!b || !b.provider_id) throw notFound();
   if (b.transfer_status === "transferred" || b.transfer_status === "reversed") return { status: "skipped", reason: "Already settled." };
+  // The reason a transfer is held is stored with the booking, so the provider and finance staff see what is holding it.
   const block = async (reason: string) => {
-    await run(ctx.db, "UPDATE bookings SET transfer_status = 'blocked' WHERE id = ? AND transfer_status IN ('none','blocked')", bookingId);
+    await run(ctx.db, "UPDATE bookings SET transfer_status = 'blocked', transfer_hold_reason = ? WHERE id = ? AND transfer_status IN ('none','blocked')", reason.slice(0, 300), bookingId);
     return { status: "blocked" as const, reason };
+  };
+  // Once nothing is owed any more (e.g. refunded in full), an earlier hold no longer applies.
+  const nothingOwed = async (reason: string) => {
+    await run(ctx.db, "UPDATE bookings SET transfer_status = 'none', transfer_hold_reason = NULL WHERE id = ? AND transfer_status = 'blocked'", bookingId);
+    return { status: "skipped" as const, reason };
   };
   if (b.status !== "completed" || !b.customer_confirmed_at) return { status: "skipped", reason: "Completion has not been confirmed." };
   const netPaid = b.paid_pence - Math.min(b.refunded_pence, b.paid_pence);
-  if (netPaid <= 0) return { status: "skipped", reason: "No captured funds." };
-  if (netPaid < (b.total_pence ?? 0)) return block("The agreed total has not been paid in full.");
+  if (netPaid <= 0) return nothingOwed("No captured funds.");
+  if (netPaid < (b.total_pence ?? 0)) return block(HOLD_UNPAID);
   const disputed = await one(ctx.db, "SELECT 1 FROM payments WHERE entity_type = 'booking' AND entity_id = ? AND disputed = 1", bookingId);
   if (disputed) return block("A card dispute is open on this booking.");
-  const provider = await one<{ stripe_account_id: string | null; stripe_transfers_enabled: number }>(ctx.db, "SELECT stripe_account_id, stripe_transfers_enabled FROM provider_profiles WHERE user_id = ?", b.provider_id);
+  const provider = await one<{ stripe_account_id: string | null; stripe_transfers_enabled: number; payout_hold_reason: string | null }>(ctx.db, "SELECT stripe_account_id, stripe_transfers_enabled, payout_hold_reason FROM provider_profiles WHERE user_id = ?", b.provider_id);
+  if (provider?.payout_hold_reason) return block(`${STAFF_HOLD_PREFIX}${provider.payout_hold_reason}`);
   if (!provider?.stripe_account_id || !provider.stripe_transfers_enabled) return block("The provider has not finished Stripe onboarding.");
   if (!stripeConfigured(ctx.env)) return block("Stripe is not configured.");
 
   const settings = await getSettings(ctx.db);
   const split = netSplit(b, settings.commission_on_materials === "yes");
-  if (split.transfer <= 0) return { status: "skipped", reason: "Nothing is owed after refunds." };
+  if (split.transfer <= 0) return nothingOwed("Nothing is owed after refunds.");
 
   // One transfer row per booking (UNIQUE), and one caller per attempt: the claim below is atomic, so concurrent
   // confirmations, webhooks and retries can never send two transfers for the same job.
@@ -361,7 +371,7 @@ export async function settleBooking(ctx: Ctx, bookingId: string): Promise<{ stat
     );
     await ctx.db.batch([
       stmt(ctx.db, "UPDATE transfers SET status = 'succeeded', stripe_transfer_id = ?, amount_pence = ?, updated_at = ? WHERE id = ?", transfer.id, split.transfer, ctx.now, row.id),
-      stmt(ctx.db, "UPDATE bookings SET transfer_status = 'transferred', commission_pence = ?, entitlement_pence = ? WHERE id = ?", split.commission, split.entitlement, bookingId),
+      stmt(ctx.db, "UPDATE bookings SET transfer_status = 'transferred', transfer_hold_reason = NULL, commission_pence = ?, entitlement_pence = ? WHERE id = ?", split.commission, split.entitlement, bookingId),
       ledgerStmt(ctx, `transfer:${row.id}`, "transfer", "booking", bookingId, -split.transfer, transfer.id),
       ledgerStmt(ctx, `commission:${bookingId}`, "commission", "booking", bookingId, split.commission),
       eventStmt(ctx, "booking", bookingId, "provider_transfer", null, null),
@@ -370,19 +380,36 @@ export async function settleBooking(ctx: Ctx, bookingId: string): Promise<{ stat
     return { status: "transferred" };
   } catch (e) {
     await run(ctx.db, "UPDATE transfers SET status = 'failed', error = ?, updated_at = ? WHERE id = ?", stripeMessage(e), ctx.now, row.id);
+    await alertStaff(ctx, "finance", "A provider transfer failed", `Booking ${b.ref}: ${stripeMessage(e)}`, "/admin/finance");
     return block(stripeMessage(e));
   }
 }
 
-/** Housekeeping: retry payouts that were held (e.g. Stripe balance not yet available). Each retry is idempotent. */
+/**
+ * Housekeeping: retry payouts that were held (e.g. Stripe balance not yet available). Each retry is idempotent.
+ * Holds that only a later event can lift are left alone, so they never crowd out the ones a retry can fix:
+ * a staff hold is retried when staff release it, missing onboarding when Stripe reports the account active, and an
+ * unpaid balance when the customer's payment arrives (`applySession` settles a completed booking as soon as it is paid).
+ */
 export async function retryBlockedTransfers(ctx: Ctx): Promise<void> {
   const held = await all<{ id: string }>(
     ctx.db,
-    `SELECT b.id FROM bookings b LEFT JOIN transfers t ON t.booking_id = b.id
+    `SELECT b.id FROM bookings b JOIN provider_profiles p ON p.user_id = b.provider_id LEFT JOIN transfers t ON t.booking_id = b.id
      WHERE b.transfer_status = 'blocked' AND b.status = 'completed' AND b.customer_confirmed_at IS NOT NULL AND (t.id IS NULL OR t.updated_at < ?)
+     AND p.payout_hold_reason IS NULL AND p.stripe_transfers_enabled = 1 AND (b.transfer_hold_reason IS NULL OR b.transfer_hold_reason != ?)
      ORDER BY b.completed_at LIMIT 10`,
-    ctx.now - 15 * 60_000);
+    ctx.now - 15 * 60_000, HOLD_UNPAID);
   for (const b of held) await settleBooking(ctx, b.id);
+}
+
+/** Held because the customer still owes part of the agreed total. Only their payment lifts it. */
+export const HOLD_UNPAID = "The agreed total has not been paid in full.";
+export const STAFF_HOLD_PREFIX = "SoConvenient has put payouts to this provider on hold: ";
+
+/** Re-run settlement for a provider's held bookings, e.g. after staff release a hold. Every prerequisite is checked again. */
+export async function settleHeldFor(ctx: Ctx, providerId: string): Promise<void> {
+  const blocked = await all<{ id: string }>(ctx.db, "SELECT id FROM bookings WHERE provider_id = ? AND transfer_status = 'blocked' ORDER BY completed_at LIMIT 20", providerId);
+  for (const b of blocked) await settleBooking(ctx, b.id);
 }
 
 /** After a refund on a settled booking, pull back the provider's proportional share. */
@@ -519,6 +546,7 @@ async function handleEvent(ctx: Ctx, event: Stripe.Event): Promise<void> {
         auditStmt({ ...ctx, user: null }, "refund.failed", payment.entity_type, payment.entity_id, "Stripe reported the refund failed", { refund: row.id }),
       ]);
       await refreshEntityPaymentStatus(ctx, payment.entity_type, payment.entity_id);
+      await alertStaff(ctx, "refunds", "A refund failed at Stripe", `A ${payment.entity_type} refund Stripe had accepted was later reported as failed.`, "/admin/finance");
       break;
     }
     case "charge.dispute.created":

@@ -102,12 +102,11 @@ export function CategoryIcon({ name, size = 22 }: { name: string | null | undefi
 }
 
 /** The mark: a single route that bends twice (an "S") and arrives at a dot. */
-export function LogoMark({ size = 32 }: { size?: number }) {
+export function LogoMark({ size = 26 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-      <rect width="32" height="32" rx="10" fill="#15140f" />
-      <path d="M19.6 10.2c-1.1-1.300-2.600-2-4.500-2-2.800 0-4.700 1.500-4.700 3.700 0 4.900 10.300 2.500 10.300 8 0 2.400-2.100 3.900-5.100 3.900-2.200 0-4-.8-5.400-2.300" fill="none" stroke="#faf8f3" strokeWidth="2.6" strokeLinecap="round" />
-      <circle cx="22.300" cy="8.600" r="2.500" fill="#ff6a2b" />
+      <rect width="32" height="32" rx="7" fill="#0e5a43" />
+      <path d="M19.6 10.2c-1.1-1.3-2.6-2-4.5-2-2.8 0-4.7 1.5-4.7 3.7 0 4.9 10.3 2.5 10.3 8 0 2.4-2.1 3.9-5.1 3.9-2.2 0-4-.8-5.4-2.3" fill="none" stroke="#fff" strokeWidth="2.7" strokeLinecap="round" />
     </svg>
   );
 }
@@ -116,7 +115,7 @@ export function Logo({ href = "/" }: { href?: string }) {
   return (
     <Link className="logo" to={href} aria-label="SoConvenient home">
       <LogoMark />
-      <span className="so">soconvenient</span>
+      <span>SoConvenient</span>
     </Link>
   );
 }

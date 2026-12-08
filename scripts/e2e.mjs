@@ -8,16 +8,19 @@
 //   npm run e2e            start (keeps existing .e2e state)
 //   npm run e2e -- --reset wipe .e2e state first
 //
-// App: http://localhost:5199   Stripe double (hosted checkout / onboarding stand-in): http://127.0.0.1:4242
+// App: http://<any address of this machine>:5071   Stripe double (hosted checkout / onboarding stand-in): :5072
+// Override with E2E_APP_PORT / E2E_STRIPE_PORT. Both listen on every address (0.0.0.0) so other devices on the
+// local network can open them too.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const APP_PORT = 5199;
-const STRIPE_PORT = 4242;
-const APP = `http://localhost:${APP_PORT}`;
+const APP_PORT = Number(process.env.E2E_APP_PORT ?? 5071);
+const STRIPE_PORT = Number(process.env.E2E_STRIPE_PORT ?? 5072);
+const HOST = "0.0.0.0";
+const APP = `http://127.0.0.1:${APP_PORT}`; // server-to-server only (webhook delivery)
 const WEBHOOK_SECRET = "whsec_e2e_isolated_double";
 const dir = `${root}.e2e`;
 
@@ -31,9 +34,9 @@ writeFileSync(config, JSON.stringify({
   main: "../workers/app.ts",
   compatibility_date: "2026-08-01",
   compatibility_flags: ["nodejs_compat"],
+  // No APP_URL: links and payment return addresses follow whichever address the browser used.
   vars: {
     APP_ENV: "e2e",
-    APP_URL: APP,
     POSTCODE_LOOKUP_URL: "https://api.postcodes.io",
     STRIPE_SECRET_KEY: "sk_test_e2e_isolated_double",
     STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
@@ -51,6 +54,17 @@ if (migrate.status !== 0) process.exit(migrate.status ?? 1);
 const { StripeDouble } = await import("../tests/stripe-double.ts");
 const stripe = new StripeDouble();
 stripe.checkoutBase = `http://127.0.0.1:${STRIPE_PORT}`;
+
+// The double keeps its state in memory, so after a restart it would no longer know the payout accounts that the
+// kept test database refers to. Re-register them as the database last recorded them.
+{
+  const known = spawnSync(process.execPath, [wrangler, "d1", "execute", "DB", "--local", "--persist-to", `${dir}/state`, "-c", config, "--json", "--command", "SELECT stripe_account_id AS id, stripe_transfers_enabled AS t, stripe_payouts_enabled AS p FROM provider_profiles WHERE stripe_account_id IS NOT NULL"], { encoding: "utf8", cwd: root });
+  try {
+    for (const a of JSON.parse(known.stdout)[0].results) {
+      stripe.accounts.set(a.id, { id: a.id, object: "account", details_submitted: !!a.t, payouts_enabled: !!a.p, capabilities: { transfers: a.t ? "active" : "inactive", card_payments: a.t ? "active" : "inactive" } });
+    }
+  } catch { /* fresh database: nothing to restore */ }
+}
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const page = (title, body) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
@@ -77,6 +91,17 @@ createServer(async (req, res) => {
   try {
     if (url.pathname.startsWith("/v1/")) {
       const out = await stripe.handle(req.method, url.pathname, await read(req), req.headers["idempotency-key"] ?? null);
+      // The app calls this double on 127.0.0.1, but the hosted pages must open on the address the browser is using,
+      // which the return address the app supplied tells us.
+      const link = out.body?.url;
+      if (typeof link === "string" && link.startsWith(stripe.checkoutBase)) {
+        const hint = out.body.success_url ?? new URL(link).searchParams.get("return");
+        try {
+          const to = new URL(link);
+          to.hostname = new URL(hint).hostname;
+          out.body.url = to.toString();
+        } catch { /* no usable hint: keep 127.0.0.1 */ }
+      }
       return res.writeHead(out.status, { "Content-Type": "application/json", "Request-Id": `req_e2e_${Date.now()}` }).end(JSON.stringify(out.body));
     }
     let m;
@@ -111,11 +136,11 @@ createServer(async (req, res) => {
     console.error("[stripe-double]", e);
     html(500, page("Stripe double error", `<pre>${esc(e?.message ?? e)}</pre>`));
   }
-}).listen(STRIPE_PORT, "127.0.0.1", () => console.log(`[stripe-double] listening on http://127.0.0.1:${STRIPE_PORT}`));
+}).listen(STRIPE_PORT, HOST, () => console.log(`[stripe-double] listening on port ${STRIPE_PORT} (all addresses)`));
 
 // Application ---------------------------------------------------------------------------------------
 const cli = `${root}node_modules/@react-router/dev/bin.js`;
-const app = spawn(process.execPath, [cli, "dev", "--port", String(APP_PORT), "--strictPort"], {
+const app = spawn(process.execPath, [cli, "dev", "--host", HOST, "--port", String(APP_PORT), "--strictPort"], {
   stdio: "inherit", cwd: root,
   env: { ...process.env, SOCO_PERSIST: `${dir}/state`, SOCO_WRANGLER_CONFIG: config },
 });

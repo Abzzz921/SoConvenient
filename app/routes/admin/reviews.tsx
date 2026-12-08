@@ -24,31 +24,29 @@ export default function AdminReviews() {
   const reportedQueue = d.filter === "reported";
   return (
     <div className="stack stack-l">
-      <PageHead title="Reviews" sub="Reviews customers left after completed bookings. Reported reviews are listed first." />
+      <PageHead title="Reviews" sub="Reported reviews are listed first." />
       <FilterTabs param="filter" options={[
         { value: "", label: "All" },
         { value: "reported", label: "Reported, awaiting decision" },
         { value: "hidden", label: "Hidden" },
       ]} />
       {d.items.length === 0 ? (
-        reportedQueue ? <Empty icon="check" title="No reported reviews waiting">Reports appear here when someone flags a review.</Empty>
-          : d.filter === "hidden" ? <Empty icon="eye" title="No hidden reviews">Reviews you hide are listed here and can be published again.</Empty>
-          : <Empty icon="star" title="No reviews yet">Customers can review a provider once a booking is completed.</Empty>
+        reportedQueue ? <Empty title="No reported reviews waiting" />
+          : d.filter === "hidden" ? <Empty title="No hidden reviews" />
+          : <Empty title="No reviews yet" />
       ) : (
-        <div className="stack">
+        <div className="panel rows">
           {d.items.map((r) => (
-            <article key={r.id} className="card stack">
-              <div className="row between top">
-                <div className="stack stack-s">
-                  <div className="row row-s">
-                    <Stars value={r.rating} />
-                    <StatusBadge status={r.status} />
-                    {r.reported_at != null && (r.handled ? <Badge>Report reviewed</Badge> : <Badge tone="red">Reported</Badge>)}
-                  </div>
-                  <div className="small muted">
-                    {r.customer} reviewed <span className="strong" style={{ color: "var(--ink)" }}>{r.provider}</span> · {fmtShort(r.created_at)} · booking{" "}
-                    {d.canBookings ? <Link className="link" to={`/admin/bookings/${r.booking_id}`}>{r.ref}</Link> : r.ref}
-                  </div>
+            <article key={r.id} className="stack" style={{ padding: "16px 18px" }}>
+              <div className="stack stack-s">
+                <div className="row row-s">
+                  <Stars value={r.rating} />
+                  <StatusBadge status={r.status} />
+                  {r.reported_at != null && (r.handled ? <Badge>Report reviewed</Badge> : <Badge tone="red">Reported</Badge>)}
+                </div>
+                <div className="small muted">
+                  {r.customer} reviewed <span className="strong soft">{r.provider}</span> · {fmtShort(r.created_at)} · booking{" "}
+                  {d.canBookings ? <Link className="link" to={`/admin/bookings/${r.booking_id}`}>{r.ref}</Link> : r.ref}
                 </div>
               </div>
               {r.body ? <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{r.body}</p> : <p className="muted small">Rating only, no written review.</p>}

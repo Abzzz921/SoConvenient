@@ -18,7 +18,7 @@ export default function AccountLayout() {
       { to: "/account/support", label: "Support", icon: "message" },
       { to: "/account/notifications", label: "Notifications", icon: "bell", count: unread },
       { to: "/account/addresses", label: "Addresses", icon: "pin" },
-      { to: "/account/profile", label: "Profile & security", icon: "lock" },
+      { to: "/account/profile", label: "Profile and security", icon: "lock" },
     ]}>
       <Outlet />
     </PortalShell>

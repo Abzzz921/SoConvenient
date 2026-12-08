@@ -87,7 +87,7 @@ export function LocationCard({ location, now, expected, who }: { location: Share
           <div className="row row-s"><StatusBadge status={stale ? "pending" : "active"} labels={{ pending: "Not updating", active: "Sharing now" }} /></div>
           <p className="small soft">Last shared {ago(location.recorded_at, now)} ({fmtShort(location.recorded_at)}){location.accuracy != null ? `, accurate to about ${Math.round(location.accuracy)} m` : ""}.</p>
           {stale && <p className="small muted">The position hasn't updated for a while, so it may be out of date.</p>}
-          <a className="btn btn-secondary btn-s" href={`https://www.google.com/maps?q=${location.lat},${location.lng}`} target="_blank" rel="noreferrer"><Icon name="pin" size={16} />View on a map</a>
+          <div><a className="btn btn-secondary btn-s" href={`https://www.google.com/maps?q=${location.lat},${location.lng}`} target="_blank" rel="noreferrer"><Icon name="pin" size={16} />View on a map</a></div>
         </div>
       ) : (
         <p className="small muted">{who} isn't sharing a location at the moment. Location sharing is optional.</p>
@@ -144,14 +144,14 @@ function ActiveSharer({ type, id }: { type: "booking" | "order"; id: string }) {
           <>
             <Notice tone="ok" icon="navigation">{last ? `Sharing. Last sent at ${new Date(last.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}${last.accuracy != null ? `, accurate to about ${Math.round(last.accuracy)} m` : ""}.` : "Waiting for your device to report a position…"}</Notice>
             <p className="small muted">Sharing continues only while this page stays open.</p>
-            <button type="button" className="btn btn-secondary btn-s" onClick={() => void stop()}>Stop sharing</button>
+            <div><button type="button" className="btn btn-secondary btn-s" onClick={() => void stop()}>Stop sharing</button></div>
           </>
         ) : (
           <>
-            <p className="small soft">Optional. The customer sees your last position, when it was sent and how accurate it is — only for this job, and only until it ends.</p>
+            <p className="small muted">Optional. The customer sees your last position, when it was sent and its accuracy, for this job only and until it ends.</p>
             {state === "denied" && <Notice tone="warn">Location permission was refused. Allow location for this site in your browser settings to share.</Notice>}
             {state === "unavailable" && <Notice tone="warn">Your device couldn't provide a location. You can carry on without sharing.</Notice>}
-            <button type="button" className="btn btn-secondary btn-s" onClick={start}><Icon name="navigation" size={16} />Share my location</button>
+            <div><button type="button" className="btn btn-secondary btn-s" onClick={start}><Icon name="navigation" size={16} />Share my location</button></div>
           </>
         )}
       </div>
@@ -167,12 +167,12 @@ export function PaymentsPanel({ payments }: { payments: PaymentLine[] }) {
     <Panel title="Payments" flush>
       <div className="rows">
         {payments.map((p) => (
-          <div key={p.id} className="rowlink" style={{ cursor: "default" }}>
+          <div key={p.id} className="row between nowrap-row" style={{ padding: "12px 18px" }}>
             <div className="grow">
               <div className="strong small">{PAYMENT_KINDS[p.kind] ?? "Payment"}</div>
               <div className="tiny muted">{fmtShort(p.paid_at ?? p.created_at)}{p.refunded_pence ? ` · ${gbp(p.refunded_pence)} refunded` : ""}{p.tip_pence ? ` · includes ${gbp(p.tip_pence)} tip` : ""}</div>
             </div>
-            <div className="right"><div className="num strong">{gbp(p.amount_pence + (p.tip_pence ?? 0))}</div><StatusBadge status={p.status} /></div>
+            <div className="right nowrap"><div className="num strong">{gbp(p.amount_pence + (p.tip_pence ?? 0))}</div><StatusBadge status={p.status} /></div>
           </div>
         ))}
       </div>

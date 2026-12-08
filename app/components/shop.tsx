@@ -76,14 +76,14 @@ export function AddToBasket({ variants, orderable }: { variants: VariantOption[]
       ) : null}
       {chosen && (
         <div className="row">
-          <span className="display num" style={{ fontSize: "2.2rem" }}>{gbp(chosen.price_pence)}</span>
+          <span className="strong num" style={{ fontSize: "1.5rem", letterSpacing: "-0.02em" }}>{gbp(chosen.price_pence)}</span>
           {chosen.unit && <span className="muted">{chosen.unit}</span>}
           {chosen.availability === "in_stock" ? <Badge tone="green">Recorded in stock</Badge> : chosen.availability === "out_of_stock" ? <Badge tone="red">Out of stock</Badge> : <Badge>Stock checked in store</Badge>}
         </div>
       )}
       {!orderable ? <p className="muted">This item is listed for information and can't be ordered online.</p>
         : chosen?.availability === "out_of_stock" ? <p className="muted">This option is recorded as out of stock.</p>
-        : !user ? <Link className="btn btn-tangerine btn-l" to={`/signin?next=${encodeURIComponent(pathname)}`}>Sign in to add to basket</Link>
+        : !user ? <div><Link className="btn" to={`/signin?next=${encodeURIComponent(pathname)}`}>Sign in to add to basket</Link></div>
         : (
           <div className="row">
             <div className="qty">
@@ -91,8 +91,8 @@ export function AddToBasket({ variants, orderable }: { variants: VariantOption[]
               <output aria-label="Quantity">{qty}</output>
               <button type="button" aria-label="Increase quantity" disabled={qty >= 99} onClick={() => setQty(qty + 1)}><Icon name="plus" size={16} /></button>
             </div>
-            <button type="button" className="btn btn-tangerine btn-l" disabled={busy || !chosen} onClick={() => void run("cart.set", { variant_id: variantId, qty, add: true }, { success: "Added to your basket." })}>
-              {busy ? <span className="spinner" /> : <Icon name="basket" size={18} />}Add to basket
+            <button type="button" className="btn" disabled={busy || !chosen} onClick={() => void run("cart.set", { variant_id: variantId, qty, add: true }, { success: "Added to your basket." })}>
+              {busy && <span className="spinner" />}Add to basket
             </button>
           </div>
         )}

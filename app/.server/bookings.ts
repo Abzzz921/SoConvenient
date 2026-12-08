@@ -3,9 +3,9 @@
 // Every transition is a guarded UPDATE so concurrent requests cannot double-book or double-assign.
 import { hourlyLabour, serviceSplit } from "~/shared/pricing";
 import { londonToMs, parseMinutes } from "~/shared/format";
-import { AppError, audit, all, auditStmt, bad, can, conflict, eventStmt, like, newId, newRef, notFound, notifyStmt, one, page, rateLimit, run, stmt, unavailable, type Ctx, requireCap } from "./core";
+import { AppError, alertStaff, audit, all, auditStmt, bad, can, conflict, eventStmt, like, newId, newRef, notFound, notifyStmt, one, page, rateLimit, run, stmt, unavailable, type Ctx, requireCap } from "./core";
 import { createCheckout, netSplit, refundEntity, settleBooking } from "./payments";
-import { ACTIVE_BOOKING_STATUSES, findCandidates, type Candidate, type MatchRequest } from "./providers";
+import { ACTIVE_BOOKING_STATUSES, MAX_AHEAD_MS, MIN_LEAD_MS, findCandidates, type Candidate, type MatchRequest } from "./providers";
 import { getSettings, servicesReadiness } from "./settings";
 
 export interface BookingRow {
@@ -14,7 +14,7 @@ export interface BookingRow {
   addr_line1: string; addr_line2: string | null; addr_city: string; addr_postcode: string; addr_outward: string; addr_lat: number | null; addr_lng: number | null; addr_notes: string | null;
   description: string; pricing_type: "fixed" | "hourly" | "quote" | null; unit_price_pence: number | null; labour_pence: number | null; materials_pence: number;
   total_pence: number | null; commission_pence: number | null; entitlement_pence: number | null; tip_pence: number; paid_pence: number; refunded_pence: number;
-  status: string; payment_status: string; transfer_status: string; status_before_dispute: string | null; cancel_reason: string | null; cancelled_by: string | null;
+  status: string; payment_status: string; transfer_status: string; transfer_hold_reason: string | null; status_before_dispute: string | null; cancel_reason: string | null; cancelled_by: string | null;
   created_at: number; accepted_at: number | null; started_at: number | null; completed_at: number | null; customer_confirmed_at: number | null;
 }
 
@@ -42,8 +42,8 @@ async function resolveRequest(ctx: Ctx, input: CreateBookingInput) {
     const minutes = input.time ? parseMinutes(input.time) : null;
     const ms = input.date && minutes != null ? londonToMs(input.date, minutes) : null;
     if (ms == null) throw bad("Choose a date and time.", { date: "Choose a date and time." });
-    if (ms < ctx.now + 30 * 60_000) throw bad("Scheduled bookings must start at least 30 minutes from now. Choose ASAP for sooner.", { time: "Too soon." });
-    if (ms > ctx.now + 120 * 86_400_000) throw bad("Bookings can be scheduled up to 120 days ahead.", { date: "Too far ahead." });
+    if (ms < ctx.now + MIN_LEAD_MS) throw bad("Scheduled bookings must start at least 30 minutes from now. Choose ASAP for sooner.", { time: "Too soon." });
+    if (ms > ctx.now + MAX_AHEAD_MS) throw bad("Bookings can be scheduled up to 120 days ahead.", { date: "Too far ahead." });
     startAt = ms;
   }
   const hoursX2 = input.hours_x2 && input.hours_x2 >= 1 && input.hours_x2 <= 48 ? input.hours_x2 : null;
@@ -130,7 +130,7 @@ export async function advanceOffers(ctx: Ctx, bookingId: string): Promise<void> 
       if (changed) {
         await ctx.db.batch([
           eventStmt(ctx, "booking", bookingId, "unassigned", "No provider accepted the request", null),
-          notifyStmt(ctx, b.customer_id, "No provider available yet", `We couldn't find a provider for booking ${b.ref}. You can try again, change the request or cancel.`, `/account/bookings/${bookingId}`),
+          notifyStmt(ctx, b.customer_id, "No provider available yet", `We couldn't find a provider for booking ${b.ref}. You can try again, change the request or cancel.`, `/account/bookings/${bookingId}`, "booking.declined"),
         ]);
       }
       return;
@@ -190,8 +190,8 @@ async function acceptOffer(ctx: Ctx, offerId: string, providerId: string, via: "
     stmt(ctx.db, "UPDATE booking_offers SET status = 'withdrawn', responded_at = ? WHERE booking_id = ? AND id != ? AND status IN ('pending','queued')", ctx.now, b.id, offer.id),
     eventStmt(ctx, "booking", b.id, "provider_assigned", via === "auto" ? `${cand.display_name} accepted automatically` : `${cand.display_name} accepted`, via === "auto" ? null : providerId),
     notifyStmt(ctx, b.customer_id, cand.pricing_type === "quote" ? "Provider found — quote on its way" : "Provider accepted your booking",
-      cand.pricing_type === "quote" ? `${cand.display_name} will send a quote for booking ${b.ref}.` : `${cand.display_name} accepted booking ${b.ref}. Pay to confirm it.`, `/account/bookings/${b.id}`),
-    ...(via === "auto" ? [notifyStmt(ctx, providerId, "Job auto-accepted", `Booking ${b.ref} was accepted automatically.`, `/provider/jobs/${b.id}`)] : []),
+      cand.pricing_type === "quote" ? `${cand.display_name} will send a quote for booking ${b.ref}.` : `${cand.display_name} accepted booking ${b.ref}. Pay to confirm it.`, `/account/bookings/${b.id}`, "booking.accepted"),
+    ...(via === "auto" ? [notifyStmt(ctx, providerId, "Job auto-accepted", `Booking ${b.ref} was accepted automatically.`, `/provider/jobs/${b.id}`, "booking.accepted")] : []),
   ]);
 }
 
@@ -222,9 +222,46 @@ export async function expireStaleBookings(ctx: Ctx, bookingId?: string): Promise
     await advanceOffers(ctx, id);
   }
   if (bookingId) return;
+  // A request left with nobody to answer it (e.g. an interrupted request) moves on to the next provider, or is reported as unassigned.
+  const stalled = await all<{ id: string }>(ctx.db, "SELECT b.id FROM bookings b WHERE b.status = 'matching' AND NOT EXISTS (SELECT 1 FROM booking_offers o WHERE o.booking_id = b.id AND o.status = 'pending' AND o.expires_at > ?) LIMIT 25", ctx.now);
+  for (const s of stalled) await advanceOffers(ctx, s.id);
   // Unpaid bookings cannot go ahead: release the provider's calendar once the start time has clearly passed.
   const unpaid = await all<BookingRow>(ctx.db, "SELECT * FROM bookings WHERE status = 'accepted' AND paid_pence = 0 AND ((timing = 'scheduled' AND start_at < ?) OR (timing = 'asap' AND accepted_at < ?)) LIMIT 25", ctx.now - 3_600_000, ctx.now - 2 * 3_600_000);
   for (const b of unpaid) await doCancel({ ...ctx, user: null }, b, "Payment was not received in time", ["accepted"]);
+  // A scheduled request whose start time has gone by with nobody assigned, or no quote agreed, can no longer happen as asked.
+  // Only ones nothing was ever paid towards are closed here; anything holding money goes through the normal cancellation and refund.
+  const stale = await all<BookingRow>(ctx.db, "SELECT * FROM bookings WHERE status IN ('unassigned','quote_requested','quoted') AND timing = 'scheduled' AND start_at < ? AND paid_pence = 0 AND tip_pence = 0 ORDER BY start_at LIMIT 25", ctx.now);
+  for (const b of stale) {
+    const reason = b.status === "unassigned" ? "Expired before a provider was agreed" : "Expired before a quote was agreed";
+    await doCancel({ ...ctx, user: null }, b, reason, [b.status]).catch((e) => {
+      if (!(e instanceof AppError)) throw e; // changed state meanwhile: leave it alone
+    });
+  }
+}
+
+/**
+ * Cron: confirm completion for the customer when they have neither confirmed nor reported a problem within the
+ * period the founder has set. Off while that setting is unset. Uses the same confirmation and settlement path as
+ * a customer's own confirmation, and says on the timeline that it was automatic.
+ */
+export async function autoConfirmCompletions(ctx: Ctx): Promise<void> {
+  const hours = (await getSettings(ctx.db)).completion_auto_confirm_hours;
+  if (hours == null) return;
+  const due = await all<BookingRow>(
+    ctx.db,
+    `SELECT * FROM bookings b WHERE b.status = 'completed' AND b.customer_confirmed_at IS NULL AND b.completed_at IS NOT NULL AND b.completed_at <= ?
+     AND NOT EXISTS (SELECT 1 FROM events e WHERE e.entity_type = 'booking' AND e.entity_id = b.id AND e.type IN ('disputed','card_dispute_opened'))
+     ORDER BY b.completed_at LIMIT 25`,
+    ctx.now - hours * 3_600_000);
+  const system = { ...ctx, user: null };
+  for (const b of due) {
+    try {
+      await confirmAndSettle(system, b, `Confirmed automatically: the customer did not respond within ${hours} hour${hours === 1 ? "" : "s"}`);
+      await notifyStmt(system, b.customer_id, "Booking confirmed automatically", `Booking ${b.ref} was marked complete by your provider and has now been confirmed, as no problem was reported within ${hours} hour${hours === 1 ? "" : "s"}.`, `/account/bookings/${b.id}`).run();
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e; // confirmed or disputed meanwhile
+    }
+  }
 }
 
 // Quotes and change requests ------------------------------------------------------
@@ -245,7 +282,7 @@ export async function proposeRevision(ctx: Ctx, input: { booking_id: string; lab
     stmt(ctx.db, "INSERT INTO booking_revisions (id, booking_id, provider_id, kind, labour_pence, materials_pence, note, created_at) VALUES (?,?,?,?,?,?,?,?)", id, b.id, user.id, kind, input.labour_pence, input.materials_pence, input.note, ctx.now),
     ...(kind === "quote" ? [stmt(ctx.db, "UPDATE bookings SET status = 'quoted' WHERE id = ? AND status IN ('quote_requested','quoted')", b.id)] : []),
     eventStmt(ctx, "booking", b.id, kind === "quote" ? "quote_sent" : "change_requested", input.note),
-    notifyStmt(ctx, b.customer_id, kind === "quote" ? "You have a quote" : "Price change needs your approval", `Review and respond for booking ${b.ref}.`, `/account/bookings/${b.id}`),
+    notifyStmt(ctx, b.customer_id, kind === "quote" ? "You have a quote" : "Price change needs your approval", `Review and respond for booking ${b.ref}.`, `/account/bookings/${b.id}`, kind === "quote" ? "booking.quote" : "booking.price_change"),
   ]);
   return { id };
 }
@@ -262,7 +299,7 @@ export async function respondRevision(ctx: Ctx, input: { revision_id: string; ac
     await ctx.db.batch([
       ...(rev.kind === "quote" ? [stmt(ctx.db, "UPDATE bookings SET status = 'quote_requested' WHERE id = ? AND status = 'quoted'", b.id)] : []),
       eventStmt(ctx, "booking", b.id, rev.kind === "quote" ? "quote_declined" : "change_declined"),
-      notifyStmt(ctx, b.provider_id!, rev.kind === "quote" ? "Quote declined" : "Price change declined", `The customer declined for booking ${b.ref}.`, `/provider/jobs/${b.id}`),
+      notifyStmt(ctx, b.provider_id!, rev.kind === "quote" ? "Quote declined" : "Price change declined", `The customer declined for booking ${b.ref}.`, `/provider/jobs/${b.id}`, "booking.declined"),
     ]);
     return {};
   }
@@ -272,7 +309,7 @@ export async function respondRevision(ctx: Ctx, input: { revision_id: string; ac
     stmt(ctx.db, `UPDATE bookings SET labour_pence = ?, materials_pence = ?, total_pence = ?, commission_pence = ?, entitlement_pence = ?${rev.kind === "quote" ? ", status = 'accepted', accepted_at = ?" : ""} WHERE id = ?`,
       ...(rev.kind === "quote" ? [rev.labour_pence, rev.materials_pence, split.totalPence, split.commissionPence, split.entitlementPence, ctx.now, b.id] : [rev.labour_pence, rev.materials_pence, split.totalPence, split.commissionPence, split.entitlementPence, b.id])),
     eventStmt(ctx, "booking", b.id, rev.kind === "quote" ? "quote_accepted" : "change_approved"),
-    notifyStmt(ctx, b.provider_id!, rev.kind === "quote" ? "Quote accepted" : "Price change approved", `The customer approved for booking ${b.ref}.`, `/provider/jobs/${b.id}`),
+    notifyStmt(ctx, b.provider_id!, rev.kind === "quote" ? "Quote accepted" : "Price change approved", `The customer approved for booking ${b.ref}.`, `/provider/jobs/${b.id}`, "booking.accepted"),
   ]);
   // A lower agreed total after payment is returned straight away; a higher one becomes an amount due.
   const netPaid = b.paid_pence - Math.min(b.refunded_pence, b.paid_pence);
@@ -320,7 +357,8 @@ export async function progressBooking(ctx: Ctx, input: { booking_id: string; to:
   await ctx.db.batch([
     eventStmt(ctx, "booking", b.id, input.to, input.note),
     notifyStmt(ctx, b.customer_id, titles[input.to], `Booking ${b.ref}.`, `/account/bookings/${b.id}`),
-    ...(input.to === "completed" ? [stmt(ctx.db, "DELETE FROM locations WHERE entity_type = 'booking' AND entity_id = ?", b.id)] : []),
+    // Location is shared only while travelling: the last position is dropped on arrival, not left on show as if it were current.
+    ...(input.to !== "en_route" ? [stmt(ctx.db, "DELETE FROM locations WHERE entity_type = 'booking' AND entity_id = ?", b.id)] : []),
     ...input.evidence_keys.slice(0, 6).map((key) => stmt(ctx.db, "UPDATE uploads SET entity_type = 'booking', entity_id = ? WHERE key = ? AND user_id = ? AND purpose = 'evidence' AND entity_id IS NULL", b.id, key, user.id)),
   ]);
   return {};
@@ -354,7 +392,7 @@ async function doCancel(ctx: Ctx, b: BookingRow, reason: string, from: string[])
     stmt(ctx.db, "UPDATE booking_revisions SET status = 'superseded', responded_at = ? WHERE booking_id = ? AND status = 'proposed'", ctx.now, b.id),
     stmt(ctx.db, "DELETE FROM locations WHERE entity_type = 'booking' AND entity_id = ?", b.id),
     eventStmt(ctx, "booking", b.id, "cancelled", reason),
-    ...others.map((id) => notifyStmt(ctx, id, "Booking cancelled", `Booking ${b.ref} was cancelled: ${reason}`, id === b.customer_id ? `/account/bookings/${b.id}` : `/provider/jobs/${b.id}`)),
+    ...others.map((id) => notifyStmt(ctx, id, "Booking cancelled", `Booking ${b.ref} was cancelled: ${reason}`, id === b.customer_id ? `/account/bookings/${b.id}` : `/provider/jobs/${b.id}`, "booking.cancelled")),
   ]);
   const refundable = b.paid_pence + b.tip_pence - b.refunded_pence;
   if (refundable > 0) await refundEntity(ctx, "booking", b.id, refundable, `Booking cancelled: ${reason}`, `cancel:${b.id}`, ctx.user?.id ?? null);
@@ -384,6 +422,7 @@ export async function disputeBooking(ctx: Ctx, input: { booking_id: string; reas
     eventStmt(ctx, "booking", b.id, "disputed", input.reason),
     ...(other ? [notifyStmt(ctx, other, "A problem was reported", `Booking ${b.ref} is under review by SoConvenient.`, other === b.customer_id ? `/account/bookings/${b.id}` : `/provider/jobs/${b.id}`)] : []),
   ]);
+  await alertStaff(ctx, "bookings.manage", "Problem reported on a booking", `Booking ${b.ref}: ${input.reason}`, `/admin/bookings/${b.id}`);
   return { case_id: caseId };
 }
 
@@ -392,6 +431,7 @@ export async function rematchBooking(ctx: Ctx, input: { booking_id: string; max_
   const b = await getRow(ctx, input.booking_id);
   if (!b || b.customer_id !== ctx.user!.id) throw notFound();
   if (b.status !== "unassigned") throw conflict("This booking isn't waiting for a provider.");
+  if (!servicesReadiness(ctx.env, await getSettings(ctx.db)).ok) throw unavailable("Service bookings aren't open at the moment.");
   const basis = b.pricing_type ?? "quote";
   if (basis !== "quote" && !input.max_price_pence) throw bad("Enter the highest price you agree to pay.", { max_price_gbp: "Required." });
   const startAt = b.timing === "asap" ? ctx.now : b.start_at;
@@ -483,16 +523,24 @@ async function reduceTotalStmts(ctx: Ctx, b: BookingRow, refundPence: number, re
 export async function staffRefundBooking(ctx: Ctx, input: { booking_id: string; amount_pence: number; reason: string; idem_key: string }) {
   const b = await getRow(ctx, input.booking_id);
   if (!b || !b.provider_id) throw notFound();
-  if (b.status === "cancelled") throw conflict("Cancelled bookings are refunded in full automatically.");
-  const netPaid = b.paid_pence - Math.min(b.refunded_pence, b.paid_pence);
-  if (input.amount_pence > netPaid || input.amount_pence > (b.total_pence ?? 0)) throw bad("The refund exceeds what the customer has paid for the service.", { amount_gbp: "Too high." });
+  // A repeated request (double-click, retry) reports the original outcome before anything else is checked.
   const prior = await one(ctx.db, "SELECT 1 FROM audit_log WHERE action = 'booking.refund' AND entity_id = ? AND meta LIKE ? ESCAPE '\\'", b.id, like(`"idem":"${input.idem_key}"`));
   if (prior) return { duplicate: true };
+  // A cancelled booking is refunded in full automatically; staff only step in when that refund did not go through.
+  const cancelled = b.status === "cancelled";
+  if (cancelled) {
+    const held = b.paid_pence + b.tip_pence - b.refunded_pence;
+    if (held <= 0) throw conflict("This cancelled booking has already been refunded in full.");
+    if (input.amount_pence > held) throw bad("The refund exceeds what is still held for this booking.", { amount_gbp: "Too high." });
+  } else {
+    const netPaid = b.paid_pence - Math.min(b.refunded_pence, b.paid_pence);
+    if (input.amount_pence > netPaid || input.amount_pence > (b.total_pence ?? 0)) throw bad("The refund exceeds what the customer has paid for the service.", { amount_gbp: "Too high." });
+  }
   // Money first: the agreed total only drops by what Stripe actually returned, so a failed refund never distorts the books.
   const res = await refundEntity(ctx, "booking", b.id, input.amount_pence, input.reason, `staff:${input.idem_key}`, ctx.user!.id);
   if (res.refundedPence > 0) {
     await ctx.db.batch([
-      ...(await reduceTotalStmts(ctx, b, res.refundedPence, input.reason)),
+      ...(cancelled ? [] : await reduceTotalStmts(ctx, b, res.refundedPence, input.reason)),
       auditStmt(ctx, "booking.refund", "booking", b.id, input.reason, { amount: res.refundedPence, idem: input.idem_key }),
     ]);
   }
@@ -500,7 +548,7 @@ export async function staffRefundBooking(ctx: Ctx, input: { booking_id: string; 
     await audit(ctx, "booking.refund_failed", "booking", b.id, input.reason, { requested: input.amount_pence, refunded: res.refundedPence });
     throw new AppError(502, "Stripe did not complete the refund. It has been logged as an exception — check the transactions page before retrying.");
   }
-  await notifyStmt(ctx, b.customer_id, "Refund issued", `A refund was issued for booking ${b.ref}.`, `/account/bookings/${b.id}`).run();
+  await notifyStmt(ctx, b.customer_id, "Refund issued", `A refund was issued for booking ${b.ref}.`, `/account/bookings/${b.id}`, "payment.refunded").run();
   return {};
 }
 
@@ -581,12 +629,16 @@ export async function getBooking(ctx: Ctx, id: string) {
     full ? one<{ lat: number; lng: number; accuracy: number | null; recorded_at: number; sharing: number }>(ctx.db, "SELECT lat, lng, accuracy, recorded_at, sharing FROM locations WHERE entity_type = 'booking' AND entity_id = ?", id) : null,
   ]);
   const split = b.total_pence != null ? netSplit(b, settings.commission_on_materials === "yes") : null;
+  // A customer who picked a provider themself agreed to that listing's price, so show it while they wait for an answer.
+  const chosen = viewer === "customer" && b.mode === "manual" && b.unit_price_pence == null
+    ? await one<{ unit_price_pence: number | null }>(ctx.db, "SELECT unit_price_pence FROM booking_offers WHERE booking_id = ? ORDER BY rank LIMIT 1", id) : null;
   return {
     viewer,
     booking: {
-      id: b.id, ref: b.ref, status: b.status, payment_status: b.payment_status, transfer_status: viewer === "customer" ? null : b.transfer_status, mode: b.mode, timing: b.timing, urgent: b.urgent === 1,
+      id: b.id, ref: b.ref, status: b.status, payment_status: b.payment_status, transfer_status: viewer === "customer" ? null : b.transfer_status,
+      transfer_hold_reason: (viewer === "provider" || viewer === "staff") && b.transfer_status === "blocked" ? b.transfer_hold_reason : null, mode: b.mode, timing: b.timing, urgent: b.urgent === 1,
       start_at: b.start_at, end_at: b.end_at, hours_x2: b.hours_x2, description: b.description, pricing_type: b.pricing_type,
-      unit_price_pence: b.unit_price_pence ?? offer?.unit_price_pence ?? null, labour_pence: b.labour_pence, materials_pence: b.materials_pence, total_pence: b.total_pence,
+      unit_price_pence: b.unit_price_pence ?? offer?.unit_price_pence ?? chosen?.unit_price_pence ?? null, labour_pence: b.labour_pence, materials_pence: b.materials_pence, total_pence: b.total_pence,
       commission_pence: viewer === "customer" ? null : b.commission_pence, entitlement_pence: viewer === "customer" ? null : b.entitlement_pence,
       tip_pence: b.tip_pence, paid_pence: b.paid_pence, refunded_pence: b.refunded_pence, due_pence: bookingDue(b), max_price_pence: viewer === "provider" || viewer === "offered" ? null : b.max_price_pence,
       cancel_reason: b.cancel_reason, created_at: b.created_at, completed_at: b.completed_at, customer_confirmed_at: b.customer_confirmed_at, category_id: b.category_id,
@@ -656,6 +708,7 @@ export async function providerEarnings(ctx: Ctx) {
      WHERE b.provider_id = ? AND b.paid_pence > 0 ORDER BY b.created_at DESC LIMIT 300`,
     user.id,
   );
+  const hold = await one<{ payout_hold_reason: string | null; payout_hold_at: number | null }>(ctx.db, "SELECT payout_hold_reason, payout_hold_at FROM provider_profiles WHERE user_id = ?", user.id);
   const totals = { gross: 0, commission: 0, entitlement: 0, tips: 0, transferred: 0, awaiting: 0, refunded: 0 };
   const items = rows.map((b) => {
     const split = netSplit(b, settings.commission_on_materials === "yes");
@@ -674,9 +727,13 @@ export async function providerEarnings(ctx: Ctx) {
       id: b.id, ref: b.ref, title: b.title, status: b.status, payment_status: b.payment_status, transfer_status: b.transfer_status, start_at: b.start_at, completed_at: b.completed_at,
       customer_confirmed_at: b.customer_confirmed_at, gross: cancelled ? 0 : split.net, commission: cancelled ? 0 : split.commission, entitlement: cancelled ? 0 : split.entitlement, tip: cancelled ? 0 : split.tip,
       refunded: b.refunded_pence, transferred, transfer_error: b.transfer_state === "failed" ? b.transfer_error : null, transfer_at: b.transfer_state === "succeeded" ? b.transfer_at : null,
+      // Why this payout is on hold, exactly as recorded when it was held.
+      hold_reason: b.transfer_status === "blocked" ? b.transfer_hold_reason : null,
     };
   });
-  return { totals, items };
+  // A hold staff have placed on all of this provider's payouts, with the reason they gave.
+  const payoutHold = hold?.payout_hold_reason ? { reason: hold.payout_hold_reason, since: hold.payout_hold_at } : null;
+  return { totals, items, payoutHold };
 }
 
 export async function staffListBookings(ctx: Ctx, input: { status?: string | null; q?: string | null; page?: number | null }) {
@@ -694,9 +751,9 @@ export async function staffListBookings(ctx: Ctx, input: { status?: string | nul
     const t = like(input.q.slice(0, 80));
     args.push(t, t, t, t);
   }
-  const items = await all<{ id: string; ref: string; status: string; payment_status: string; transfer_status: string; start_at: number; total_pence: number | null; customer: string; provider: string | null; category: string; created_at: number }>(
+  const items = await all<{ id: string; ref: string; status: string; payment_status: string; transfer_status: string; transfer_hold_reason: string | null; start_at: number; total_pence: number | null; customer: string; provider: string | null; category: string; created_at: number }>(
     ctx.db,
-    `SELECT b.id, b.ref, b.status, b.payment_status, b.transfer_status, b.start_at, b.total_pence, u.name AS customer, p.display_name AS provider, c.name AS category, b.created_at
+    `SELECT b.id, b.ref, b.status, b.payment_status, b.transfer_status, b.transfer_hold_reason, b.start_at, b.total_pence, u.name AS customer, p.display_name AS provider, c.name AS category, b.created_at
      FROM bookings b JOIN users u ON u.id = b.customer_id JOIN categories c ON c.id = b.category_id LEFT JOIN provider_profiles p ON p.user_id = b.provider_id
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY b.created_at DESC LIMIT ? OFFSET ?`,
     ...args, pg.limit + 1, pg.offset,

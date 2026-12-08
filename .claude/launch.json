@@ -2,22 +2,22 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "soconvenient-e2e",
-      "runtimeExecutable": "node",
-      "runtimeArgs": [
-        "--experimental-strip-types",
-        "scripts/e2e.mjs"
-      ],
-      "port": 5199
-    },
-    {
       "name": "soconvenient-dev",
       "runtimeExecutable": "npm",
       "runtimeArgs": [
         "run",
         "dev"
       ],
-      "port": 5173
+      "port": 5070
+    },
+    {
+      "name": "soconvenient-e2e",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--experimental-strip-types",
+        "scripts/e2e.mjs"
+      ],
+      "port": 5071
     }
   ]
 }

@@ -24,50 +24,52 @@ type Data = ReturnType<typeof useLoaderData<typeof loader>>;
 export default function ProviderAvailability() {
   const d = useLoaderData<typeof loader>();
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead title="Availability" sub="When you can be matched with work. All times are UK time." />
-      <div className="grid cols-2">
-        <Switch title="Online now" on={d.online} onLabel="Online" offLabel="Offline" field="online"
-          turnOn="Go online" turnOff="Go offline" doneOn="You're now online." doneOff="You're now offline.">
-          ASAP and urgent requests are only offered to providers who are online. Scheduled bookings use your working hours whether or not you're online.
-        </Switch>
-        <Switch title="Auto-accept" on={d.autoAccept} onLabel="On" offLabel="Off" field="auto_accept"
-          turnOn="Turn on" turnOff="Turn off" doneOn="Auto-accept is on." doneOff="Auto-accept is off.">
-          When on, a job you're eligible for is accepted for you as soon as it's offered, without waiting for your answer. Off unless you turn it on.
-        </Switch>
-      </div>
+    <div className="stack stack-l">
+      <PageHead title="Availability" sub="All times are UK time." />
+      <Panel flush>
+        <div className="rows">
+          <Switch title="Online now" on={d.online} onLabel="Online" offLabel="Offline" field="online"
+            turnOn="Go online" turnOff="Go offline" doneOn="You're now online." doneOff="You're now offline.">
+            ASAP and urgent requests are only offered while you're online. Scheduled bookings use your working hours either way.
+          </Switch>
+          <Switch title="Auto-accept" on={d.autoAccept} onLabel="On" offLabel="Off" field="auto_accept"
+            turnOn="Turn on" turnOff="Turn off" doneOn="Auto-accept is on." doneOff="Auto-accept is off.">
+            When on, a job you're eligible for is accepted for you as soon as it's offered, without waiting for your answer.
+          </Switch>
+        </div>
+      </Panel>
       <Panel title="Working hours">
         <HoursEditor initial={d.availability} />
       </Panel>
-      <Panel title="Time off">
-        <div className="stack stack-l">
-          <p className="soft small">You won't be offered jobs that overlap a time-off block. Bookings you've already accepted aren't affected.</p>
-          {d.blocks.length === 0 ? <p className="muted small">No time off coming up.</p> : (
-            <ul className="rows">
-              {d.blocks.map((b) => (
-                <li key={b.id} className="row between" style={{ padding: "12px 0" }}>
-                  <div className="stack stack-s grow">
-                    <span className="strong">{fmtDateTime(b.start_at)} – {fmtDateTime(b.end_at)}</span>
-                    {b.note && <span className="small muted">{b.note}</span>}
-                  </div>
-                  <ActionButton action="provider.block.remove" body={{ id: b.id }} className="btn btn-ghost btn-s" success="Time off removed."><Icon name="trash" size={16} />Remove</ActionButton>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="card card-flat">
-            <ActionForm action="provider.block.add" submit="Add time off" submitClass="btn btn-secondary" success="Time off added." resetOnDone
-              transform={(v) => ({ start_at: toMs(v.start_date, v.start_time), end_at: toMs(v.end_date, v.end_time), note: v.note })}>
+      <Panel title="Time off" flush>
+        {d.blocks.length === 0 ? <div className="panel-body"><p className="muted small">No time off coming up.</p></div> : (
+          <ul className="rows">
+            {d.blocks.map((b) => (
+              <li key={b.id} className="row between" style={{ padding: "12px 18px" }}>
+                <div className="stack stack-s grow">
+                  <span className="strong">{fmtDateTime(b.start_at)} – {fmtDateTime(b.end_at)}</span>
+                  {b.note && <span className="small muted">{b.note}</span>}
+                </div>
+                <ActionButton action="provider.block.remove" body={{ id: b.id }} className="btn btn-ghost btn-s" success="Time off removed.">Remove</ActionButton>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="panel-body rule">
+          <ActionForm action="provider.block.add" submit="Add time off" submitClass="btn btn-secondary" success="Time off added." resetOnDone
+            transform={(v) => ({ start_at: toMs(v.start_date, v.start_time), end_at: toMs(v.end_date, v.end_time), note: v.note })}>
+            <div className="stack stack-s">
               <h4>Add time off</h4>
-              <div className="fields-2">
-                <Field label="From (date)" name="start_date" type="date" min={d.today} required />
-                <Field label="From (time)" name="start_time" type="time" defaultValue="09:00" required />
-                <Field label="Until (date)" name="end_date" type="date" min={d.today} required />
-                <Field label="Until (time)" name="end_time" type="time" defaultValue="17:00" required />
-              </div>
-              <Field label="Note (optional)" name="note" maxLength={200} hint="Only you see this." />
-            </ActionForm>
-          </div>
+              <p className="small muted">Jobs that overlap time off aren't offered to you. Bookings you've already accepted aren't affected.</p>
+            </div>
+            <div className="fields-2">
+              <Field label="From (date)" name="start_date" type="date" min={d.today} required />
+              <Field label="From (time)" name="start_time" type="time" defaultValue="09:00" required />
+              <Field label="Until (date)" name="end_date" type="date" min={d.today} required />
+              <Field label="Until (time)" name="end_time" type="time" defaultValue="17:00" required />
+            </div>
+            <Field label="Note (optional)" name="note" maxLength={200} hint="Only you see this." />
+          </ActionForm>
         </div>
       </Panel>
     </div>
@@ -85,17 +87,17 @@ function Switch({ title, on, onLabel, offLabel, field, turnOn, turnOff, doneOn, 
   title: string; on: boolean; onLabel: string; offLabel: string; field: "online" | "auto_accept"; turnOn: string; turnOff: string; doneOn: string; doneOff: string; children: React.ReactNode;
 }) {
   return (
-    <section className="card stack">
-      <div className="row between">
-        <h3>{title}</h3>
-        <Badge tone={on ? "green" : "plain"}>{on ? onLabel : offLabel}</Badge>
+    <section className="row between" style={{ padding: "13px 18px" }}>
+      <div className="stack stack-s grow" style={{ minWidth: 220 }}>
+        <div className="row row-s">
+          <h3>{title}</h3>
+          <Badge tone={on ? "green" : "plain"}>{on ? onLabel : offLabel}</Badge>
+        </div>
+        <p className="muted small">{children}</p>
       </div>
-      <p className="soft small">{children}</p>
-      <div className="row">
-        <ActionButton action="provider.flags" body={{ [field]: !on }} className={on ? "btn btn-secondary" : "btn btn-cobalt"} success={on ? doneOff : doneOn}>
-          {field === "online" && <Icon name="power" size={18} />}{on ? turnOff : turnOn}
-        </ActionButton>
-      </div>
+      <ActionButton action="provider.flags" body={{ [field]: !on }} className="btn btn-secondary btn-s" success={on ? doneOff : doneOn}>
+        {on ? turnOff : turnOn}
+      </ActionButton>
     </section>
   );
 }
@@ -130,7 +132,7 @@ function HoursEditor({ initial }: { initial: Data["availability"] }) {
   const dirty = fingerprint(hours) !== fingerprint(saved);
 
   return (
-    <ActionForm action="provider.availability" submit="Save working hours" submitClass="btn btn-cobalt" success="Working hours saved." disabled={problems.some(Boolean)}
+    <ActionForm action="provider.availability" submit="Save working hours" success="Working hours saved." disabled={problems.some(Boolean)}
       transform={() => ({ hours })} footer={dirty ? <span className="small muted">You have unsaved changes.</span> : undefined}>
       <p className="soft small">Scheduled bookings are only matched to you when the whole job fits inside one of these periods. For work past midnight, end one day at 23:59 and start the next at 00:00.</p>
       <div className="rows">

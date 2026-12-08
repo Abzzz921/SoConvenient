@@ -19,10 +19,9 @@ export const meta = () => pageTitle("Your account");
 export default function AccountHome() {
   const { bookings, orders, emailAvailable } = useLoaderData<typeof loader>();
   const { user } = useRoot();
-  const first = user?.name.split(" ")[0] ?? "";
   return (
     <div className="stack stack-l">
-      <PageHead title={`Hello, ${first}`} sub={user?.email} actions={<><Link className="btn btn-cobalt" to="/services">Book a service</Link><Link className="btn btn-tangerine" to="/shop">Shop</Link></>} />
+      <PageHead title="Your account" sub={user ? `${user.name} · ${user.email}` : undefined} actions={<><Link className="btn" to="/services">Book a service</Link><Link className="btn btn-secondary" to="/shop">Shop</Link></>} />
       {user && !user.emailVerified && (
         <Notice tone="warn" icon="mail">
           <div className="row between">
@@ -32,7 +31,7 @@ export default function AccountHome() {
         </Notice>
       )}
       <Panel title="Recent bookings" actions={<Link className="link small" to="/account/bookings">View all</Link>} flush>
-        {bookings.length === 0 ? <div className="panel-body"><Empty icon="calendar" title="No bookings yet" action={<Link className="btn btn-secondary" to="/services">Browse services</Link>}>When you request a service it appears here.</Empty></div> : (
+        {bookings.length === 0 ? <div className="panel-body"><Empty title="No bookings yet" /></div> : (
           <div className="rows">
             {bookings.map((b) => (
               <Link key={b.id} className="rowlink" to={`/account/bookings/${b.id}`}>
@@ -44,7 +43,7 @@ export default function AccountHome() {
         )}
       </Panel>
       <Panel title="Recent orders" actions={<Link className="link small" to="/account/orders">View all</Link>} flush>
-        {orders.length === 0 ? <div className="panel-body"><Empty icon="bag" title="No orders yet" action={<Link className="btn btn-secondary" to="/shop">Browse stores</Link>}>Shopping orders you place appear here.</Empty></div> : (
+        {orders.length === 0 ? <div className="panel-body"><Empty title="No orders yet" /></div> : (
           <div className="rows">
             {orders.map((o) => (
               <Link key={o.id} className="rowlink" to={`/account/orders/${o.id}`}>
@@ -55,10 +54,13 @@ export default function AccountHome() {
           </div>
         )}
       </Panel>
-      <div className="grid cols-2">
-        <Link className="card card-link stack stack-s" to="/provider"><Icon name="briefcase" /><h3>{user?.provider ? "Provider portal" : "Offer your services"}</h3><p className="small muted">{user?.provider ? "Manage jobs, listings and earnings." : "Apply to take bookings from customers across the UK."}</p></Link>
-        <Link className="card card-link stack stack-s" to="/driver"><Icon name="van" /><h3>{user?.driver ? "Shopper & driver portal" : "Shop and deliver"}</h3><p className="small muted">{user?.driver ? "See your orders and availability." : "Apply to shop and deliver orders near you."}</p></Link>
-      </div>
+      <section className="stack stack-s">
+        <h2>Work with SoConvenient</h2>
+        <div>
+          <Link className="cat" to="/provider"><span className="grow">{user?.provider ? "Provider portal" : "Offer your services"}<small>{user?.provider ? "Manage jobs, listings and earnings." : "Apply to take bookings from customers."}</small></span><Icon name="chevron-right" size={18} className="muted" /></Link>
+          <Link className="cat" to="/driver"><span className="grow">{user?.driver ? "Shopper and driver portal" : "Shop and deliver"}<small>{user?.driver ? "See your orders and availability." : "Apply to shop and deliver orders near you."}</small></span><Icon name="chevron-right" size={18} className="muted" /></Link>
+        </div>
+      </section>
     </div>
   );
 }

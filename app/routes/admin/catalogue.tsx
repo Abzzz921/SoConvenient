@@ -5,7 +5,7 @@ import { q, staffCtx } from "~/.server/load";
 import { adminCatalogue } from "~/.server/retail";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Blockers, Check, DialogButton, Empty, Field, FieldError, FilterTabs, Notice, PageHead, Panel, SelectField, TextareaField } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, Blockers, Check, DialogButton, Empty, Field, FieldError, FilterTabs, PageHead, Panel, SelectField, TextareaField } from "~/components/ui";
 import { WEEKDAYS, fmtShort, minutesLabel } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -37,7 +37,7 @@ export default function AdminCatalogue() {
       return (
         <div className="stack stack-l">
           <PageHead title="Branch not found" back="/admin/catalogue" backLabel="Stores and catalogue" />
-          <Empty icon="store" title="This branch doesn't exist" action={<Link className="btn btn-secondary" to="/admin/catalogue">Back to all branches</Link>}>It may have been opened from an old link.</Empty>
+          <Empty title="This branch doesn't exist" action={<Link className="btn btn-secondary" to="/admin/catalogue">Back to all branches</Link>} />
         </div>
       );
     }
@@ -45,8 +45,8 @@ export default function AdminCatalogue() {
   }
 
   return (
-    <div className="stack stack-l theme-shop">
-      <PageHead title="Stores and catalogue" sub="Retailers, branches, where you deliver and when. Customers only see what is published here." />
+    <div className="stack stack-l">
+      <PageHead title="Stores and catalogue" sub="Customers only see what is published here." />
       <FilterTabs param="view" options={[{ value: "", label: "Stores" }, { value: "area", label: "Delivery area" }, { value: "windows", label: "Delivery windows" }]} />
       {view === "area" ? <Coverage coverage={d.coverage} />
         : view === "windows" ? <Windows slots={d.slots} />
@@ -77,11 +77,11 @@ function Stores({ d }: { d: Catalogue & { canSettings: boolean } }) {
 
       <Panel title="Retailers" flush actions={<DialogButton label={<><Icon name="plus" size={16} />Add retailer</>} title="Add retailer" className="btn btn-secondary btn-s">{(close) => <RetailerForm onDone={close} />}</DialogButton>}>
         {d.retailers.length === 0 ? (
-          <div className="panel-body"><Empty icon="store" title="No retailers yet">Add the shops you buy from on customers' behalf. They are shopping destinations, not partners.</Empty></div>
+          <div className="panel-body"><p className="muted small">No retailers yet. Add the shops you buy from on customers' behalf; they are shopping destinations, not partners.</p></div>
         ) : (
           <div className="rows">
             {d.retailers.map((r) => (
-              <div key={r.id} className="row between" style={{ padding: "14px 20px" }}>
+              <div key={r.id} className="row between" style={{ padding: "13px 18px" }}>
                 <div className="grow stack stack-s" style={{ minWidth: 200 }}>
                   <div className="row row-s"><b>{r.name}</b><Badge tone={r.active ? "green" : "plain"}>{r.active ? "Active" : "Inactive"}</Badge></div>
                   <div className="small muted">{KIND[r.kind] ?? r.kind} pricing · {r.branches} {r.branches === 1 ? "branch" : "branches"}</div>
@@ -97,9 +97,7 @@ function Stores({ d }: { d: Catalogue & { canSettings: boolean } }) {
       <Panel title="Branches" flush actions={d.retailers.length > 0 ? <Link className="btn btn-secondary btn-s" to="?branch=new"><Icon name="plus" size={16} />Add branch</Link> : undefined}>
         {d.branches.length === 0 ? (
           <div className="panel-body">
-            <Empty icon="pin" title="No branches yet" action={d.retailers.length > 0 ? <Link className="btn" to="?branch=new">Add a branch</Link> : undefined}>
-              {d.retailers.length > 0 ? "Add each real store you shop at, with its verified opening hours. Products belong to a branch." : "Add a retailer first, then its branches."}
-            </Empty>
+            <p className="muted small">{d.retailers.length > 0 ? "No branches yet. Add each real store you shop at, with its verified opening hours. Products belong to a branch." : "No branches yet. Add a retailer first."}</p>
           </div>
         ) : (
           <div className="rows">
@@ -114,7 +112,7 @@ function Stores({ d }: { d: Catalogue & { canSettings: boolean } }) {
 function BranchRow({ b }: { b: Branch }) {
   const days = Object.keys(b.hours).length;
   return (
-    <div className="row between top" style={{ padding: "16px 20px" }}>
+    <div className="row between top" style={{ padding: "13px 18px" }}>
       <div className="grow stack stack-s" style={{ minWidth: 220 }}>
         <div className="row row-s">
           <b>{b.name}</b>
@@ -176,11 +174,11 @@ function BranchEditor({ branch, retailers }: { branch: Branch | null; retailers:
     return out;
   };
   return (
-    <div className="stack stack-l theme-shop">
-      <PageHead back="/admin/catalogue" backLabel="Stores and catalogue" title={branch ? branch.name : "Add a branch"} eyebrow={branch ? `${branch.retailer_name} · ${KIND[branch.kind] ?? branch.kind}` : undefined}
-        actions={branch ? <Link className="btn btn-secondary" to={`/admin/catalogue/branch/${branch.id}`}>Products</Link> : undefined} />
+    <div className="stack stack-l">
+      <PageHead back="/admin/catalogue" backLabel="Stores and catalogue" title={branch ? branch.name : "Add a branch"} sub={branch ? `${branch.retailer_name} · ${KIND[branch.kind] ?? branch.kind}` : undefined}
+        actions={branch ? <Link className="btn btn-secondary btn-s" to={`/admin/catalogue/branch/${branch.id}`}>Products</Link> : undefined} />
       {retailers.length === 0 ? (
-        <Empty icon="store" title="Add a retailer first" action={<Link className="btn btn-secondary" to="/admin/catalogue">Back to stores</Link>}>A branch belongs to a retailer.</Empty>
+        <Empty title="Add a retailer first" action={<Link className="btn btn-secondary" to="/admin/catalogue">Back to stores</Link>}>A branch belongs to a retailer.</Empty>
       ) : (
         <Panel title="Branch details">
           <ActionForm<{ id: string }> action="admin.branch.save" extra={{ id: branch?.id ?? "" }} transform={(v) => ({ ...v, hours: hours() })}
@@ -207,7 +205,7 @@ function BranchEditor({ branch, retailers }: { branch: Branch | null; retailers:
                   return (
                     <div key={d} className="row row-s">
                       <span className="strong small" style={{ width: 92 }}>{WEEKDAYS[d]}</span>
-                      <select className="select" aria-label={`${WEEKDAYS[d]} hours`} style={{ width: 150, minHeight: 42, paddingBlock: 6 }} value={s.mode} onChange={(e) => set(d, { mode: e.target.value as DayState["mode"] })}>
+                      <select className="select" aria-label={`${WEEKDAYS[d]} hours`} style={{ width: 176, minHeight: 42, paddingBlock: 6 }} value={s.mode} onChange={(e) => set(d, { mode: e.target.value as DayState["mode"] })}>
                         <option value="unknown">Not recorded</option>
                         <option value="open">Open</option>
                         <option value="closed">Closed all day</option>
@@ -259,7 +257,7 @@ function Coverage({ coverage }: { coverage: Catalogue["coverage"] }) {
       </Panel>
       <Panel title={`Delivery area · ${active} active`} flush>
         {coverage.length === 0 ? (
-          <div className="panel-body"><Empty icon="pin" title="No delivery area set">Until at least one outward code is added, shopping checkout stays closed for everyone.</Empty></div>
+          <div className="panel-body"><p className="muted small">No delivery area set. Until at least one outward code is added, shopping checkout stays closed for everyone.</p></div>
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -267,9 +265,9 @@ function Coverage({ coverage }: { coverage: Catalogue["coverage"] }) {
               <tbody>
                 {coverage.map((c) => (
                   <tr key={c.outward}>
-                    <td className="strong num">{c.outward}</td>
+                    <td className="strong num nowrap">{c.outward}</td>
                     <td className="soft">{c.note ?? <span className="muted">—</span>}</td>
-                    <td><Badge tone={c.active ? "green" : "plain"}>{c.active ? "Delivering" : "Removed"}</Badge></td>
+                    <td className="nowrap"><Badge tone={c.active ? "green" : "plain"}>{c.active ? "Delivering" : "Removed"}</Badge></td>
                     <td className="right">
                       {c.active
                         ? <ActionButton action="admin.coverage.save" body={{ outwards: c.outward, remove: true }} className="btn btn-danger btn-s" title={`Stop delivering to ${c.outward}?`} confirm={`New orders to ${c.outward} postcodes will be refused at checkout. Orders already placed are not changed.`} confirmLabel="Remove area" success={`${c.outward} removed.`}>Remove</ActionButton>
@@ -291,13 +289,13 @@ function Windows({ slots }: { slots: Slot[] }) {
   const ordered = WEEK.flatMap((d) => slots.filter((s) => s.weekday === d));
   return (
     <Panel title="Delivery windows" flush actions={<DialogButton label={<><Icon name="plus" size={16} />Add windows</>} title="Add delivery windows" className="btn btn-secondary btn-s">{(close) => <SlotCreateForm onDone={close} />}</DialogButton>}>
-      <div className="panel-body" style={{ borderBottom: slots.length ? "1px solid var(--line)" : undefined }}>
-        <Notice icon="clock">Capacity is the number of orders accepted for a window on any one date, across all branches. A window is offered to customers only on days the branch is recorded as open, and stops taking orders 90 minutes before it starts.</Notice>
+      <div className="panel-body">
+        <p className="small muted">Capacity is the number of orders accepted for a window on any one date, across all branches. A window is offered only on days the branch is recorded as open, and stops taking orders 90 minutes before it starts.</p>
       </div>
       {slots.length === 0 ? (
-        <div className="panel-body"><Empty icon="calendar" title="No delivery windows yet">Add the times you can actually deliver. Shopping checkout stays closed until at least one active window has capacity.</Empty></div>
+        <div className="panel-body rule"><p className="muted small">No delivery windows yet. Shopping checkout stays closed until at least one active window has capacity.</p></div>
       ) : (
-        <div className="table-wrap">
+        <div className="table-wrap rule">
           <table className="table">
             <thead><tr><th>Day</th><th>Window</th><th className="right">Orders per window</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
@@ -306,7 +304,7 @@ function Windows({ slots }: { slots: Slot[] }) {
                   <td className="strong">{WEEKDAYS[s.weekday]}</td>
                   <td className="num nowrap">{minutesLabel(s.start_min)}–{minutesLabel(s.end_min)}</td>
                   <td className="right num">{s.capacity}</td>
-                  <td>{!s.active ? <Badge>Paused</Badge> : s.capacity > 0 ? <Badge tone="green">Active</Badge> : <Badge tone="yellow">No capacity</Badge>}</td>
+                  <td className="nowrap">{!s.active ? <Badge>Paused</Badge> : s.capacity > 0 ? <Badge tone="green">Active</Badge> : <Badge tone="yellow">No capacity</Badge>}</td>
                   <td className="right"><DialogButton label="Edit" title={`${WEEKDAYS[s.weekday]} ${minutesLabel(s.start_min)}–${minutesLabel(s.end_min)}`} className="btn btn-ghost btn-s">{(close) => <SlotEditForm slot={s} onDone={close} />}</DialogButton></td>
                 </tr>
               ))}
@@ -329,7 +327,9 @@ function SlotTimes({ slot }: { slot?: Slot }) {
 
 function SlotCreateForm({ onDone }: { onDone: () => void }) {
   return (
-    <ActionForm action="admin.slot.save" submit="Add windows" success="Delivery windows added." onDone={onDone}>
+    <ActionForm action="admin.slot.save" submit="Add windows" success="Delivery windows added." onDone={onDone}
+      // An unticked box is simply absent from a form, and the server reads "absent" as active here, so the choice is always sent.
+      transform={(v) => ({ ...v, active: v.active === "on" })}>
       <fieldset>
         <legend>Days</legend>
         <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))", gap: 10 }}>
@@ -339,7 +339,8 @@ function SlotCreateForm({ onDone }: { onDone: () => void }) {
       </fieldset>
       <SlotTimes />
       <Field name="capacity" label="Orders per window" type="number" inputMode="numeric" min={0} max={500} required hint="How many orders you can shop and deliver in this window on one date." />
-      <p className="small muted">One window is created for each day you tick. New windows are active straight away.</p>
+      <Check name="active" defaultChecked>Active — offer these windows to customers</Check>
+      <p className="small muted">One window is created for each day you tick.</p>
     </ActionForm>
   );
 }
@@ -347,6 +348,10 @@ function SlotCreateForm({ onDone }: { onDone: () => void }) {
 function SlotEditForm({ slot, onDone }: { slot: Slot; onDone: () => void }) {
   return (
     <ActionForm action="admin.slot.save" extra={{ id: slot.id }} submit="Save window" success="Delivery window saved." onDone={onDone}>
+      {/* Sent as a one-entry list: the server moves the window to that day. */}
+      <SelectField name="weekdays[]" label="Day" defaultValue={String(slot.weekday)}>
+        {WEEK.map((d) => <option key={d} value={d}>{WEEKDAYS[d]}</option>)}
+      </SelectField>
       <SlotTimes slot={slot} />
       <Field name="capacity" label="Orders per window" type="number" inputMode="numeric" min={0} max={500} required defaultValue={slot.capacity} />
       <Check name="active" defaultChecked={slot.active === 1}>Active — offer this window to customers</Check>

@@ -19,11 +19,11 @@ export const meta = () => pageTitle("Request a booking");
 export default function BookManual() {
   const { listing, addresses, now, own } = useLoaderData<typeof loader>();
   return (
-    <div className="wrap section-tight theme-services">
+    <div className="wrap section-tight">
       <div className="stack stack-l">
         <header>
           <Link className="back" to={`/listing/${listing.id}`}><Icon name="arrow-left" size={16} />Back to listing</Link>
-          <div className="stack stack-s"><span className="eyebrow">Request {listing.display_name}</span><h1>{listing.title}</h1></div>
+          <div className="stack stack-s"><h1>{listing.title}</h1><p className="muted">Booking request to {listing.display_name}</p></div>
         </header>
         {own ? <Notice tone="warn">This is your own listing, so you can't book it.</Notice>
           : listing.bookable !== 1 || listing.allow_manual !== 1 ? <Notice tone="warn">This provider can't be requested directly at the moment. <Link className="link" to={`/book?category=${listing.category_id}`}>Use automatic matching instead</Link>.</Notice>

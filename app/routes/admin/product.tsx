@@ -5,7 +5,7 @@ import { listCategories } from "~/.server/providers";
 import { adminBranchProducts, adminProduct } from "~/.server/retail";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Check, Field, FieldError, Notice, PageHead, Panel, SelectField, StatusBadge, TextareaField, Uploader } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, Check, Field, FieldError, PageHead, Panel, SelectField, StatusBadge, TextareaField, Uploader } from "~/components/ui";
 import { fileUrl, gbp, londonParts, parseGbp, penceToInput } from "~/shared/format";
 import { GENERAL_HIGH_PERCENT, GENERAL_LOW_PERCENT, GENERAL_TIER_PENCE, GROCERY_MARKUP_PERCENT, unitMarkup, unitPrice, type RetailKind } from "~/shared/pricing";
 
@@ -63,8 +63,8 @@ function Editor({ d }: { d: Data }) {
   const back = `/admin/catalogue/branch/${d.branch.id}`;
 
   return (
-    <div className="stack stack-l theme-shop">
-      <PageHead back={back} backLabel={d.branch.name} eyebrow={`${d.branch.retailer} · ${d.branch.name}`} title={p ? p.name : "Add a product"}
+    <div className="stack stack-l">
+      <PageHead back={back} backLabel={d.branch.name} sub={`${d.branch.retailer} · ${d.branch.name}`} title={p ? p.name : "Add a product"}
         actions={p ? <>
           <StatusBadge status={p.status} />
           {p.status === "archived"
@@ -97,25 +97,34 @@ function Editor({ d }: { d: Data }) {
 
           <Panel title="Variants and shelf prices">
             <div className="stack">
-              <Notice icon="tag">
+              <p className="small muted">
                 {kind === "grocery"
-                  ? <>This is a grocery branch: customers pay the shelf price plus {GROCERY_MARKUP_PERCENT}%, rounded to the nearest penny.</>
-                  : <>This is a general retail branch: customers pay the shelf price plus {GENERAL_LOW_PERCENT}% on the first {gbp(GENERAL_TIER_PENCE)} of each unit and {GENERAL_HIGH_PERCENT}% on anything above, rounded to the nearest penny.</>}
+                  ? <>Grocery branch: customers pay the shelf price plus {GROCERY_MARKUP_PERCENT}%, rounded to the nearest penny.</>
+                  : <>General retail branch: customers pay the shelf price plus {GENERAL_LOW_PERCENT}% on the first {gbp(GENERAL_TIER_PENCE)} of each unit and {GENERAL_HIGH_PERCENT}% on anything above, rounded to the nearest penny.</>}
                 {" "}Enter the price actually charged in store; the customer price is worked out for you.
-              </Notice>
-              {rows.map((r, i) => <VariantRow key={r.key} r={r} index={i} kind={kind} set={set} onRemove={r.id == null && rows.length > 1 ? () => setRows((all) => all.filter((x) => x.key !== r.key)) : undefined} />)}
+              </p>
+              <div className="rows rule">
+                {rows.map((r, i) => <VariantRow key={r.key} r={r} index={i} kind={kind} set={set} onRemove={r.id == null && rows.length > 1 ? () => setRows((all) => all.filter((x) => x.key !== r.key)) : undefined} />)}
+              </div>
               <FieldError name="variants" />
-              <div className="row">
-                <button type="button" className="btn btn-secondary btn-s" disabled={rows.length >= 40} onClick={() => { const key = `new-${Date.now()}-${Math.random().toString(36).slice(2)}`; setRows((all) => [...all, blankRow(key)]); }}><Icon name="plus" size={16} />Add variant</button>
-                <span className="small muted">One variant per size, weight or colour sold at its own price. Saved variants can't be deleted because orders refer to them — untick "Active" to stop selling one.</span>
+              <div className="stack stack-s rule" style={{ paddingTop: 16 }}>
+                <div><button type="button" className="btn btn-secondary btn-s" disabled={rows.length >= 40} onClick={() => { const key = `new-${Date.now()}-${Math.random().toString(36).slice(2)}`; setRows((all) => [...all, blankRow(key)]); }}><Icon name="plus" size={16} />Add variant</button></div>
+                <p className="small muted">One variant per size, weight or colour sold at its own price. Saved variants can't be deleted because orders refer to them — untick "Active" to stop selling one.</p>
               </div>
             </div>
           </Panel>
 
           <Panel title="Image">
             <div className="stack stack-s">
-              <Uploader name="image_key" purpose="product" label="Add a product image" initial={p?.image_key ? [{ key: p.image_key, url: fileUrl(p.image_key) }] : []} />
-              <p className="small muted">Use only an image you have the right to use, such as your own photograph. Leave this empty if you have none. To change a saved image, upload a replacement — a saved image can be replaced but not removed.</p>
+              {p?.image_key && (
+                <div className="row">
+                  <div className="thumb thumb-m"><img src={fileUrl(p.image_key)} alt="Saved product image" /></div>
+                  <ActionButton action="admin.product.image.remove" body={{ id: p.id }} className="btn btn-ghost btn-s" title="Remove image" confirmLabel="Remove image"
+                    confirm="The image is taken off this product straight away. Changes you haven't saved in the form are lost." success="Image removed.">Remove image</ActionButton>
+                </div>
+              )}
+              <Uploader name="image_key" purpose="product" label={p?.image_key ? "Replace the image" : "Add a product image"} />
+              <p className="small muted">Use only an image you have the right to use, such as your own photograph. Leave this empty if you have none. A replacement is stored when you save the product.</p>
             </div>
           </Panel>
 
@@ -148,7 +157,7 @@ function VariantRow({ r, index, kind, set, onRemove }: { r: Row; index: number; 
   const cost = parseGbp(r.cost);
   const fid = (name: string) => `variant-${r.key}-${name}`;
   return (
-    <div className="card card-flat stack">
+    <div className="stack" style={{ padding: "16px 0" }}>
       <div className="row between">
         <div className="row row-s"><b>Variant {index + 1}</b>{r.id == null ? <Badge tone="blue">Not saved yet</Badge> : !r.active && <Badge>Inactive</Badge>}</div>
         {onRemove && <button type="button" className="btn btn-ghost btn-s" onClick={onRemove}><Icon name="trash" size={16} />Remove</button>}
@@ -164,6 +173,8 @@ function VariantRow({ r, index, kind, set, onRemove }: { r: Row; index: number; 
           <input id={fid("unit")} className="input" maxLength={40} value={r.unit} onChange={(e) => set(r.key, { unit: e.target.value })} aria-describedby={fid("unit-h")} />
           <span className="hint" id={fid("unit-h")}>How it is sold, such as each, per kg or pack of 6.</span>
         </div>
+      </div>
+      <div className="fields-2">
         <div className="field">
           <label htmlFor={fid("cost")}>Shelf price</label>
           <div className="input-money"><span aria-hidden="true">£</span><input id={fid("cost")} className="input" inputMode="decimal" autoComplete="off" placeholder="0.00" required value={r.cost} onChange={(e) => set(r.key, { cost: e.target.value })} aria-describedby={fid("cost-h")} /></div>
@@ -176,11 +187,11 @@ function VariantRow({ r, index, kind, set, onRemove }: { r: Row; index: number; 
         <div className="field">
           <label htmlFor={fid("availability")}>Availability</label>
           <select id={fid("availability")} className="select" value={r.availability} onChange={(e) => set(r.key, { availability: e.target.value })} aria-describedby={fid("availability-h")}>
-            <option value="unknown">Not known — confirmed in store</option>
-            <option value="in_stock">In stock when last checked</option>
-            <option value="out_of_stock">Out of stock — can't be ordered</option>
+            <option value="unknown">Not known</option>
+            <option value="in_stock">In stock</option>
+            <option value="out_of_stock">Out of stock</option>
           </select>
-          <span className="hint" id={fid("availability-h")}>What staff last saw. It is not a live stock feed.</span>
+          <span className="hint" id={fid("availability-h")}>What staff last saw, not a live stock feed. “Not known” is confirmed in store; “Out of stock” can't be ordered.</span>
         </div>
       </div>
       <label className="check"><input type="checkbox" checked={r.active} onChange={(e) => set(r.key, { active: e.target.checked })} /><span>Active — offer this variant to customers</span></label>

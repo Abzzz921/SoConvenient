@@ -20,14 +20,14 @@ export const meta = () => pageTitle("Reviews");
 export default function ProviderReviews() {
   const { providerId, reviews, stats } = useLoaderData<typeof loader>();
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead title="Reviews" sub="What customers wrote after completed bookings. Only the customer of a completed booking can leave a review, once."
+    <div className="stack stack-l">
+      <PageHead title="Reviews" sub="Only the customer of a completed booking can leave a review, once."
         actions={<Link className="btn btn-secondary btn-s" to={`/pro/${providerId}`}>View public profile</Link>} />
       {stats.review_count === 0 ? (
-        <Empty icon="star" title="No reviews yet">Customers can review you after a booking is completed. Their reviews will show here and on your public profile.</Empty>
+        <Empty title="No reviews yet">Reviews show here and on your public profile.</Empty>
       ) : (
         <>
-          <div className="grid cols-3">
+          <div className="stats">
             <Stat value={stats.rating != null ? stats.rating.toFixed(1) : "—"} label="Average rating out of 5" />
             <Stat value={stats.review_count} label={stats.review_count === 1 ? "Published review" : "Published reviews"} />
             <Stat value={stats.completed} label={stats.completed === 1 ? "Completed job" : "Completed jobs"} />
@@ -35,7 +35,7 @@ export default function ProviderReviews() {
           <Panel title={stats.review_count > reviews.length ? `Latest ${reviews.length} reviews` : "All reviews"} flush>
             <ul className="rows">
               {reviews.map((r) => (
-                <li key={r.id} className="stack stack-s" style={{ padding: "16px 20px" }}>
+                <li key={r.id} className="stack stack-s" style={{ padding: "13px 18px" }}>
                   <div className="row between">
                     <Stars value={r.rating} />
                     <span className="small muted">{fmtDate(r.created_at)}</span>

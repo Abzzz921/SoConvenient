@@ -1,6 +1,6 @@
 // Admin-controlled configuration. A missing row or NULL value means "explicitly unconfigured":
 // nothing here silently assumes zero, and unconfirmed commercial decisions are never defaulted.
-import { all, type Ctx } from "./core";
+import { all, emailConfigured, type Ctx } from "./core";
 
 export type SettingType = "pence" | "bool" | "int" | "choice";
 export interface SettingDef {
@@ -11,6 +11,9 @@ export interface SettingDef {
   choices?: string[];
   /** Operational (non-commercial) default applied when unset. */
   fallback?: number | boolean;
+  /** For "int" settings: what the number counts (minutes unless stated) and the largest value accepted (1440 unless stated). */
+  unit?: "minutes" | "hours";
+  max?: number;
 }
 
 export const SETTING_DEFS = {
@@ -25,6 +28,7 @@ export const SETTING_DEFS = {
   offer_ttl_minutes: { label: "Scheduled job offer expiry (minutes)", type: "int", group: "operations", help: "How long a provider has to respond before the offer moves on.", fallback: 30 },
   urgent_offer_ttl_minutes: { label: "ASAP/urgent job offer expiry (minutes)", type: "int", group: "operations", help: "Response window for ASAP and urgent offers.", fallback: 5 },
   substitution_timeout_minutes: { label: "Substitution decision window (minutes)", type: "int", group: "operations", help: "After this the item is removed and refunded — never silently substituted.", fallback: 10 },
+  completion_auto_confirm_hours: { label: "Confirm completion automatically after (hours)", type: "int", group: "operations", unit: "hours", max: 720, help: "When a provider marks a job complete and the customer neither confirms nor reports a problem within this many hours, the job is confirmed automatically and the provider is paid as usual. Not set means off: completion is only ever confirmed by the customer or by staff." },
   retail_paused: { label: "Pause all shopping orders", type: "bool", group: "operations", help: "Immediately stops new retail orders.", fallback: false },
   gate_terms: { label: "Terms of service approved", type: "bool", group: "launch", help: "Founder-approved customer and provider terms are published.", fallback: false },
   gate_privacy: { label: "Privacy policy and data protection approved", type: "bool", group: "launch", help: "Privacy notice, lawful bases and ICO registration confirmed.", fallback: false },
@@ -64,7 +68,7 @@ export async function getSettings(db: D1Database): Promise<Settings> {
 }
 
 export const stripeConfigured = (env: Env) => Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET);
-export const emailConfigured = (env: Env) => Boolean(env.RESEND_API_KEY && env.EMAIL_FROM);
+export { emailConfigured };
 
 export interface Readiness {
   ok: boolean;

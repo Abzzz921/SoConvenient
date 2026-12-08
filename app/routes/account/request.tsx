@@ -19,8 +19,8 @@ export default function RequestDetail() {
   const { request: r, thread, attachments, now } = useLoaderData<typeof loader>();
   useLiveRefresh(30_000);
   return (
-    <div className="stack stack-l theme-request">
-      <PageHead back="/account/requests" backLabel="Your requests" eyebrow={`Request ${r.ref}`} title={r.title} actions={<StatusBadge status={r.status} labels={REQUEST_STATUS} />} />
+    <div className="stack stack-l">
+      <PageHead back="/account/requests" backLabel="Your requests" title={r.title} sub={`Request ${r.ref}`} actions={<StatusBadge status={r.status} labels={REQUEST_STATUS} />} />
       {r.status === "new" && <Notice tone="info" icon="clock">Our team has your request and will reply here. Nothing is booked or charged from a request.</Notice>}
       {r.decision_note && <Notice tone={r.status === "declined" ? "warn" : r.status === "approved" ? "ok" : "info"}><b>{REQUEST_STATUS[r.status]}</b><br /><span style={{ whiteSpace: "pre-wrap" }}>{r.decision_note}</span></Notice>}
       <Panel title="What you asked for">

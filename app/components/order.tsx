@@ -24,8 +24,8 @@ export function OrderView({ data, thread, back, children }: { data: OrderData; t
   const openSubs = data.substitutions.filter((s) => s.status === "proposed");
   const worker = viewer === "driver";
   return (
-    <div className="stack stack-l theme-shop">
-      <PageHead back={back} backLabel={viewer === "customer" ? "Your orders" : viewer === "staff" ? "All orders" : "Your dashboard"} eyebrow={`Order ${o.ref}`} title={data.branch?.name ?? "Shopping order"}
+    <div className="stack stack-l">
+      <PageHead back={back} backLabel={viewer === "customer" ? "Your orders" : viewer === "staff" ? "All orders" : "Your dashboard"} title={data.branch?.name ?? "Shopping order"} sub={`Order ${o.ref}`}
         actions={<StatusBadge status={o.status} labels={viewer === "customer" ? ORDER_STATUS : { ...ORDER_STATUS, awaiting_substitution: "Waiting for customer" }} />} />
       {stage != null && (
         <ol className="steps" aria-label="Progress">
@@ -38,7 +38,7 @@ export function OrderView({ data, thread, back, children }: { data: OrderData; t
           {viewer === "customer" && <CustomerActions data={data} openSubs={openSubs} />}
           {(viewer === "driver" || viewer === "prospect") && <DriverActions data={data} />}
           <Panel title={worker && ["shopping", "awaiting_substitution"].includes(o.status) ? "Shopping list" : "Items"} flush>
-            <div style={{ padding: "4px 20px" }}>
+            <div style={{ padding: "4px 18px" }}>
               {data.items.map((i) => <ItemRow key={i.id} item={i} data={data} sub={openSubs.find((s) => s.order_item_id === i.id) ?? null} />)}
             </div>
           </Panel>
@@ -86,7 +86,7 @@ export function OrderView({ data, thread, back, children }: { data: OrderData; t
               ))}</div>
             </Panel>
           )}
-          {viewer === "customer" && <Link className="btn btn-ghost btn-s" to={`/support?order=${o.id}`}>Get help with this order</Link>}
+          {viewer === "customer" && <div><Link className="link small" to={`/support?order=${o.id}`}>Get help with this order</Link></div>}
           {children}
         </aside>
       </div>
@@ -167,7 +167,7 @@ function PurchaseForm({ data, blocked }: { data: OrderData; blocked: boolean }) 
           <div><ActionButton action="driver.purchased" body={{ order_id: data.order.id }} className="btn btn-danger" confirm="Close this order with nothing bought? The customer is refunded in full." confirmLabel="Close order">Close order — nothing available</ActionButton></div>
         </div>
       ) : (
-        <ActionForm action="driver.purchased" extra={{ order_id: data.order.id }} submit="Confirm purchase" submitClass="btn btn-tangerine" success="Purchase recorded.">
+        <ActionForm action="driver.purchased" extra={{ order_id: data.order.id }} submit="Confirm purchase" success="Purchase recorded.">
           <MoneyField name="receipt_gbp" label="Till receipt total" hint="The amount actually paid in store." required />
           <div className="field"><span className="label">Receipt photo</span><Uploader name="receipt_key" purpose="receipt" pdf label="Add the receipt" /></div>
         </ActionForm>
@@ -193,10 +193,10 @@ function SubstitutionCard({ sub, item, now }: { sub: Sub; item: Item | undefined
   const was = item ? item.qty * item.unit_price_pence : 0;
   const next = sub.qty * sub.unit_price_pence;
   return (
-    <div className="card card-flat stack">
+    <div className="stack">
       <div className="row between top">
         <b>{sub.kind === "replacement" ? "Replacement suggested" : "Higher price on the shelf"}</b>
-        <Badge tone="yellow">Reply by {fmtTime(sub.expires_at)}</Badge>
+        <span className="small strong">Reply by {fmtTime(sub.expires_at)}</span>
       </div>
       <div className="row top nowrap-row">
         {sub.image_key && <a className="thumb thumb-m" href={fileUrl(sub.image_key)} target="_blank" rel="noreferrer"><img src={fileUrl(sub.image_key)} alt="Suggested replacement" /></a>}
@@ -210,11 +210,11 @@ function SubstitutionCard({ sub, item, now }: { sub: Sub; item: Item | undefined
       {error && <p className="form-error" role="alert">{error}</p>}
       {expired ? <p className="small muted">The time to respond has passed. The item will be removed and refunded.</p> : (
         <div className="row">
-          <button type="button" className="btn btn-tangerine" disabled={busy} onClick={approve}>{busy && <span className="spinner" />}Approve</button>
+          <button type="button" className="btn" disabled={busy} onClick={approve}>{busy && <span className="spinner" />}Approve</button>
           <ActionButton action="order.substitution" body={{ substitution_id: sub.id, approve: false }} className="btn btn-secondary" success="Item removed. You won't be charged for it.">No thanks — refund it</ActionButton>
         </div>
       )}
-      <p className="small muted">If the new total is more than you've paid, you'll be asked to pay the difference before anything is bought. If you don't reply in time, the item is removed and refunded — never swapped without your say-so.</p>
+      <p className="small muted">If the new total is more than you've paid, you pay the difference before anything is bought. With no reply in time, the item is removed and refunded.</p>
     </div>
   );
 }
@@ -239,13 +239,13 @@ function CustomerActions({ data, openSubs }: { data: OrderData; openSubs: Sub[] 
         {o.status === "pending_payment" && <>
           <p className="soft">Your order isn't placed until payment succeeds. Your delivery window is held for a short time.</p>
           {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="row"><button type="button" className="btn btn-tangerine btn-l" disabled={busy} onClick={pay}>{busy ? <span className="spinner" /> : <Icon name="lock" size={18} />}Pay {gbp(o.due_pence)}</button>{cancel}</div>
+          <div className="row"><button type="button" className="btn" disabled={busy} onClick={pay}>{busy && <span className="spinner" />}Pay {gbp(o.due_pence)}</button>{cancel}</div>
         </>}
         {o.status === "placed" && <><Notice tone="info" icon="clock">Paid and placed. We're assigning a shopper for your {o.slot} window.</Notice><div className="row">{cancel}</div></>}
         {o.status === "assigned" && <><Notice tone="ok">{data.driver?.name ?? "A shopper"} will shop your order. You'll be told when they're in store.</Notice><div className="row">{cancel}</div></>}
-        {o.status === "shopping" && <Notice tone="ok">{data.driver?.name ?? "Your shopper"} is in store now. Keep an eye out — they may ask you about replacements.</Notice>}
+        {o.status === "shopping" && <Notice tone="ok">{data.driver?.name ?? "Your shopper"} is in store now. They may ask you about replacements.</Notice>}
         {openSubs.map((s) => <SubstitutionCard key={s.id} sub={s} item={data.items.find((i) => i.id === s.order_item_id)} now={data.now} />)}
-        {o.status === "awaiting_substitution" && openSubs.length === 0 && <Notice tone="info">Thanks — your shopper has your answer.</Notice>}
+        {o.status === "awaiting_substitution" && openSubs.length === 0 && <Notice tone="info">Your shopper has your answer.</Notice>}
         {o.status === "purchased" && <Notice tone="ok">Your items have been bought and will be on their way shortly.</Notice>}
         {o.status === "en_route" && <Notice tone="ok" icon="van">Your order is out for delivery.</Notice>}
         {o.status === "delivered" && <Notice tone="ok">Delivered {fmtShort(o.delivered_at)}.{o.refunded_pence > 0 ? ` ${gbp(o.refunded_pence)} was refunded for items that weren't bought or cost less.` : ""}</Notice>}
@@ -262,7 +262,7 @@ function DriverActions({ data }: { data: OrderData }) {
       <Panel title="Open order">
         <div className="stack">
           <p className="soft">Shop this list at {data.branch?.name} and deliver to {o.area} in the {o.slot} window. Accepting shows you the full address.</p>
-          <div className="row"><ActionButton action="driver.accept" body={{ order_id: o.id }} className="btn btn-tangerine" success="Order accepted — it's yours.">Accept order</ActionButton></div>
+          <div className="row"><ActionButton action="driver.accept" body={{ order_id: o.id }} className="btn" success="Order accepted.">Accept order</ActionButton></div>
         </div>
       </Panel>
     );
@@ -272,21 +272,21 @@ function DriverActions({ data }: { data: OrderData }) {
       <div className="stack">
         {o.status === "assigned" && <>
           <p className="soft">Head to {data.branch?.name}. Start shopping when you're in store — the customer is told straight away.</p>
-          <div className="row"><ActionButton action="driver.start" body={{ order_id: o.id }} className="btn btn-tangerine" success="Shopping started.">Start shopping</ActionButton></div>
+          <div className="row"><ActionButton action="driver.start" body={{ order_id: o.id }} className="btn" success="Shopping started.">Start shopping</ActionButton></div>
         </>}
         {o.status === "shopping" && <p className="soft">Work through the list below. Record anything that's missing or priced differently, then confirm the purchase at the till.</p>}
         {o.status === "awaiting_substitution" && <Notice tone="warn" icon="clock">Waiting for the customer to decide. Carry on with the rest of the list — don't buy the item in question until they approve.</Notice>}
         {o.status === "purchased" && <>
           <p className="soft">Everything's bought. Start the delivery when you leave the store.</p>
-          <div className="row"><ActionButton action="driver.enRoute" body={{ order_id: o.id }} className="btn btn-tangerine" success="Customer notified you're on the way."><Icon name="navigation" size={18} />Start delivery</ActionButton></div>
+          <div className="row"><ActionButton action="driver.enRoute" body={{ order_id: o.id }} className="btn" success="Customer notified you're on the way.">Start delivery</ActionButton></div>
         </>}
         {o.status === "en_route" && (
-          <ActionForm action="driver.delivered" extra={{ order_id: o.id }} submit="Mark as delivered" submitClass="btn btn-tangerine" success="Delivery recorded.">
+          <ActionForm action="driver.delivered" extra={{ order_id: o.id }} submit="Mark as delivered" success="Delivery recorded.">
             <div className="field"><span className="label">Proof of delivery photo</span><Uploader name="proof_key" purpose="proof" label="Add a delivery photo" /></div>
             <TextareaField name="note" label="Delivery note" hint="A photo or a note saying who received the order is required." maxLength={300} />
           </ActionForm>
         )}
-        {o.status === "delivered" && <Notice tone="ok">Delivered {fmtShort(o.delivered_at)}. Thank you.</Notice>}
+        {o.status === "delivered" && <Notice tone="ok">Delivered {fmtShort(o.delivered_at)}.</Notice>}
         {o.status === "cancelled" && <Notice>This order was cancelled.</Notice>}
       </div>
     </Panel>

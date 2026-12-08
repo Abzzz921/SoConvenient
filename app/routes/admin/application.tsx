@@ -27,9 +27,11 @@ export async function loader(args: LoaderFunctionArgs) {
       online: num("online") === 1, auto_accept: num("auto_accept") === 1,
       stripe: { connected: str("stripe_account_id") != null, details: num("stripe_details_submitted") === 1, transfers: num("stripe_transfers_enabled") === 1, payouts: num("stripe_payouts_enabled") === 1 },
       vehicle: str("vehicle"), checks_expire_at: num("checks_expire_at"), available: num("available") === 1, staff_shopper: num("is_staff_shopper") === 1,
+      payout_hold_reason: str("payout_hold_reason"), payout_hold_at: num("payout_hold_at"), payout_hold_by: str("payout_hold_by"),
     },
-    user: a.user, documents: a.documents, categories: a.categories, listings: a.listings, history: a.history, now: a.now,
+    user: a.user, documents: a.documents, removedDocuments: a.removedDocuments, categories: a.categories, listings: a.listings, history: a.history, now: a.now,
     docKinds: DOCUMENT_KINDS[kind],
+    canFinance: can(ctx.user, "finance"),
     canUsers: can(ctx.user, "users.view"),
     canListings: can(ctx.user, "catalogue"),
   };
@@ -41,7 +43,8 @@ type Data = ReturnType<typeof useLoaderData<typeof loader>>;
 
 const AUDIT_LABELS: Record<string, string> = {
   "provider.approve": "Application approved", "provider.reject": "Application rejected", "provider.suspend": "Provider suspended", "provider.reinstate": "Provider reinstated",
-  "provider.category_review": "Category eligibility reviewed", "document.review": "Document reviewed",
+  "provider.category_review": "Category eligibility reviewed", "document.review": "Document reviewed", "document.remove": "Document removed by the applicant",
+  "provider.payout_hold": "Payouts put on hold", "provider.payout_release": "Payout hold released",
   "driver.approve": "Application approved", "driver.reject": "Application rejected", "driver.suspend": "Shopper/driver suspended", "driver.reinstate": "Shopper/driver reinstated",
   "driver.provision_staff": "Provisioned as staff shopper",
 };
@@ -102,11 +105,11 @@ function Decision({ d }: { d: Data }) {
 
 function Documents({ d }: { d: Data }) {
   return (
-    <Panel title="Documents" flush={d.documents.length > 0}>
-      {d.documents.length === 0 ? <p className="muted small">No documents have been uploaded.</p> : (
+    <Panel title="Documents" flush>
+      {d.documents.length === 0 ? <div className="panel-body"><p className="muted small">{d.removedDocuments.length > 0 ? "No documents are currently held." : "No documents have been uploaded."}</p></div> : (
         <div className="rows">
           {d.documents.map((doc) => (
-            <div key={doc.id} className="row top" style={{ padding: "16px 20px" }}>
+            <div key={doc.id} className="row top" style={{ padding: "14px 18px" }}>
               <FileLinks keys={[{ key: doc.upload_key, filename: doc.filename }]} />
               <div className="grow stack stack-s" style={{ minWidth: 180 }}>
                 <div className="row row-s">
@@ -131,6 +134,63 @@ function Documents({ d }: { d: Data }) {
           ))}
         </div>
       )}
+      {d.removedDocuments.length > 0 && (
+        <div className="panel-body rule stack stack-s">
+          <span className="label">Removed by the applicant</span>
+          <p className="small muted">The files were deleted. The records and any reviewer's notes are kept.</p>
+          <ul className="stack stack-s">
+            {d.removedDocuments.map((doc) => (
+              <li key={doc.id} className="small">
+                <span>{d.docKinds[doc.kind] ?? label(doc.kind)}</span>
+                <span className="muted"> · {REMOVED_STATUS[doc.status] ?? label(doc.status)} · removed {fmtShort(doc.removed_at)}</span>
+                {doc.note && <div className="soft" style={{ whiteSpace: "pre-wrap" }}>Note: {doc.note}</div>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+const REMOVED_STATUS: Record<string, string> = { submitted: "not reviewed", rejected: "rejected", accepted: "accepted" };
+
+/** Staff hold on every transfer to this provider. Anyone reviewing the application sees it; only finance staff can change it. */
+function PayoutHold({ d }: { d: Data }) {
+  const p = d.profile;
+  const held = p.payout_hold_reason != null;
+  // The audit entry that placed the hold names who did it.
+  const by = held ? d.history.find((h) => h.action === "provider.payout_hold")?.actor ?? null : null;
+  const reason: AskField = { name: "reason", label: "Reason", type: "textarea", required: true, hint: "Sent to the provider and recorded in the audit log." };
+  return (
+    <Panel title="Payouts">
+      <div className="stack">
+        {held ? (
+          <dl className="dl">
+            <dt>Status</dt><dd>On hold</dd>
+            <dt>Reason</dt><dd style={{ whiteSpace: "pre-wrap" }}>{p.payout_hold_reason}</dd>
+            {p.payout_hold_at != null && <><dt>Since</dt><dd>{fmtDateTime(p.payout_hold_at)}</dd></>}
+            {p.payout_hold_by && (d.canUsers || by) && (
+              <>
+                <dt>Held by</dt>
+                <dd>{d.canUsers ? <Link className="link" to={`/admin/users/${p.payout_hold_by}`}>{by ?? "Staff record"}</Link> : by}</dd>
+              </>
+            )}
+          </dl>
+        ) : <p className="small muted">Payouts to this provider are not on hold.</p>}
+        {!d.canFinance ? <p className="small muted">Only finance staff can hold or release payouts.</p>
+          : held ? (
+            <div>
+              <ActionButton action="admin.provider.payoutHold" body={{ user_id: d.id, hold: false }} ask={[reason]} title="Release payout hold"
+                confirm="Held transfers are attempted again. Each booking must still meet every other transfer requirement." success="Payout hold released">Release hold</ActionButton>
+            </div>
+          ) : (
+            <div>
+              <ActionButton action="admin.provider.payoutHold" body={{ user_id: d.id, hold: true }} ask={[reason]} className="btn btn-danger" title="Hold payouts"
+                confirm="No transfers are made to this provider until the hold is released." success="Payouts on hold">Hold payouts</ActionButton>
+            </div>
+          )}
+      </div>
     </Panel>
   );
 }
@@ -141,12 +201,12 @@ function Categories({ d }: { d: Data }) {
       {d.categories.length === 0 ? <p className="muted small">This provider has not requested any categories.</p> : (
         <div className="rows">
           {d.categories.map((c) => (
-            <div key={c.category_id} className="row top between" style={{ padding: "16px 20px" }}>
+            <div key={c.category_id} className="row top between" style={{ padding: "14px 18px" }}>
               <div className="grow stack stack-s" style={{ minWidth: 200 }}>
                 <div className="row row-s">
                   <span className="strong">{c.name}</span>
                   <StatusBadge status={c.status} labels={{ pending: "To review" }} />
-                  {c.regulated === 1 && <Badge tone="orange">Regulated</Badge>}
+                  {c.regulated === 1 && <span className="small muted">Regulated</span>}
                 </div>
                 {c.required_checks && <p className="small soft">Required checks: {c.required_checks}</p>}
                 {c.status === "approved" && <div className="small"><Expiry at={c.expires_at} now={d.now} /></div>}
@@ -184,8 +244,9 @@ export default function AdminApplication() {
   const name = (provider ? p.display_name : p.legal_name) ?? d.user.name;
   return (
     <div className="stack stack-l">
-      <PageHead back={`/admin/applications?kind=${d.kind}`} backLabel="All applications" eyebrow={provider ? "Service provider application" : "Shopper/driver application"} title={name}
-        actions={<><StatusBadge status={p.status} />{p.staff_shopper && <Badge tone="ink" dot={false}>Staff shopper</Badge>}</>} />
+      <PageHead back={`/admin/applications?kind=${d.kind}`} backLabel="All applications" title={name}
+        sub={`${provider ? "Service provider application" : "Shopper/driver application"}${p.staff_shopper ? " · staff shopper" : ""}`}
+        actions={<StatusBadge status={p.status} />} />
       <div className="split">
         <div className="stack stack-l">
           <Decision d={d} />
@@ -200,9 +261,7 @@ export default function AdminApplication() {
               <dt>Base postcode</dt><dd>{p.base_postcode}</dd>
               <dt>Service area</dt>
               <dd>
-                {provider && p.uk_wide ? "UK-wide" : p.areas.length > 0
-                  ? <span className="row row-s">{p.areas.map((a) => <Badge key={a} dot={false}>{a}</Badge>)}</span>
-                  : <span className="muted">None given</span>}
+                {provider && p.uk_wide ? "UK-wide" : p.areas.length > 0 ? p.areas.join(", ") : <span className="muted">None given</span>}
               </dd>
               {!provider && <><dt>Vehicle</dt><dd>{p.vehicle ?? <span className="muted">Not given</span>}</dd></>}
               {!provider && <><dt>Checks</dt><dd><Expiry at={p.checks_expire_at} now={d.now} /></dd></>}
@@ -227,7 +286,7 @@ export default function AdminApplication() {
             </dl>
           </Panel>
 
-          <Notice>Accepting a document or approving a category records your own review of the evidence. It is not third-party verification, so describe what you checked.</Notice>
+          <p className="small muted">Accepting a document or approving a category records your own review of the evidence. It is not third-party verification, so describe what you checked.</p>
           <Documents d={d} />
           {provider && <Categories d={d} />}
 
@@ -237,7 +296,7 @@ export default function AdminApplication() {
               {d.listings.length === 0 ? <p className="muted small">No listings created yet.</p> : (
                 <div className="rows">
                   {d.listings.map((l) => (
-                    <div key={l.id} className="row between" style={{ padding: "12px 20px" }}>
+                    <div key={l.id} className="row between" style={{ padding: "12px 18px" }}>
                       <span className="grow" style={{ minWidth: 160 }}>{l.title}</span>
                       <StatusBadge status={l.status} />
                     </div>
@@ -261,6 +320,7 @@ export default function AdminApplication() {
               {d.canUsers && <div><Link className="btn btn-secondary btn-s" to={`/admin/users/${d.id}`}>Open user record</Link></div>}
             </div>
           </Panel>
+          {provider && <PayoutHold d={d} />}
           <Panel title="Review history">
             <Timeline events={[...d.history].reverse().map((h) => ({ type: auditLabel(h.action), note: h.reason, created_at: h.created_at, actor: h.actor }))} />
           </Panel>

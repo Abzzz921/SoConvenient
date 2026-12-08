@@ -1,5 +1,5 @@
 // Site chrome shared by every page: header, mobile tab bar, footer and the portal layout.
-import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useEffect, useRef, type ReactNode } from "react";
 import { Form, Link, NavLink, useLocation, useRouteLoaderData } from "react-router";
 import { Icon, Logo, type IconName } from "./icons";
 import { api, toast } from "./ui";
@@ -52,7 +52,7 @@ function AccountMenu({ user }: { user: NonNullable<RootData["user"]> }) {
   }, []);
   return (
     <details className="menu" ref={ref}>
-      <summary className="tool" aria-label="Account menu"><span className="avatar" style={{ width: 34, height: 34, fontSize: "0.9rem" }}>{user.name.trim().charAt(0).toUpperCase() || "?"}</span></summary>
+      <summary className="tool" aria-label="Account menu"><span className="avatar" style={{ width: 30, height: 30, fontSize: "0.82rem" }}>{user.name.trim().charAt(0).toUpperCase() || "?"}</span></summary>
       <div className="menu-pop">
         <div className="who">Signed in as<br /><b style={{ color: "var(--ink)" }}>{user.name}</b></div>
         <Link to="/account"><Icon name="user" size={18} />Your account</Link>
@@ -71,15 +71,8 @@ function AccountMenu({ user }: { user: NonNullable<RootData["user"]> }) {
 
 export function SiteHeader() {
   const { user, cart, unread } = useRoot();
-  const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 4);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
   return (
-    <header className={scrolled ? "site-header scrolled" : "site-header"}>
+    <header className="site-header">
       <div className="wrap bar">
         <Logo />
         <nav className="main-nav" aria-label="Main">
@@ -103,7 +96,7 @@ export function SiteHeader() {
           <Link className="tool only-desktop" to="/basket" aria-label={cart ? `Basket, ${cart} items` : "Basket"}>
             <Icon name="basket" />{cart > 0 && <span className="count">{cart}</span>}
           </Link>
-          {user ? <AccountMenu user={user} /> : <Link className="btn btn-s" to="/signin">Sign in</Link>}
+          {user ? <AccountMenu user={user} /> : <Link className="btn btn-secondary btn-s" to="/signin">Sign in</Link>}
         </div>
       </div>
     </header>
@@ -137,10 +130,7 @@ export function SiteFooter() {
     <footer className="site-footer">
       <div className="wrap">
         <div className="cols">
-          <div className="stack">
-            <Logo />
-            <p className="small" style={{ maxWidth: "30ch" }}>Book a trusted local service or have your shopping bought and brought to you.</p>
-          </div>
+          <div><Logo /></div>
           <div>
             <h4>Explore</h4>
             <ul>
@@ -169,7 +159,7 @@ export function SiteFooter() {
         </div>
         <div className="legal">
           <span>© {year || ""} SoConvenient</span>
-          <span>Services across the UK · Shopping and delivery around Dagenham</span>
+          <span>Prices in GBP</span>
         </div>
       </div>
     </footer>

@@ -9,7 +9,7 @@ export default function Reset() {
   const { token } = useParams();
   return (
     <AuthCard title="Choose a new password" sub="You'll be signed in on this device and signed out everywhere else." footer={<Link className="link" to="/forgot">Request a new link</Link>}>
-      <ActionForm action="auth.reset" extra={{ token }} submit="Save password" submitClass="btn btn-l btn-block" onDone={() => window.location.assign("/account")}>
+      <ActionForm action="auth.reset" extra={{ token }} submit="Save password" submitClass="btn btn-block" onDone={() => window.location.assign("/account")}>
         <Field name="password" label="New password" type="password" required minLength={10} autoComplete="new-password" hint={PASSWORD_HINT} autoFocus />
       </ActionForm>
     </AuthCard>

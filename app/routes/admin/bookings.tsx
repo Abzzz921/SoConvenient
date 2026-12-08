@@ -25,32 +25,31 @@ const FILTERS = [{ value: "", label: "All" }, { value: "exceptions", label: "Nee
 export default function AdminBookings() {
   const d = useLoaderData<typeof loader>();
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead title="Bookings" sub="Every service booking, newest first. “Needs attention” lists bookings with no provider, under review, or with a provider transfer on hold." />
+    <div className="stack stack-l">
+      <PageHead title="Bookings" sub="Newest first. “Needs attention” lists bookings with no provider, under review, or with a provider transfer on hold." />
       <div className="stack">
         <FilterTabs param="status" keep={["q"]} options={FILTERS} />
         <SearchForm placeholder="Search by reference, customer or provider" keep={["status"]} />
       </div>
       {d.items.length === 0 ? (
         d.filtered || d.page > 1
-          ? <Empty icon="search" title="No bookings match">Try a different status or search.</Empty>
-          : <Empty icon="calendar" title="No bookings yet">Service bookings appear here as soon as customers make them.</Empty>
+          ? <Empty title="No bookings match" />
+          : <Empty title="No bookings yet" />
       ) : (
         <Panel flush>
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th>Booking</th><th>Customer</th><th>Service</th><th>Provider</th><th>When</th><th className="right">Total</th><th>Status</th><th>Payment</th></tr></thead>
+              <thead><tr><th>Booking</th><th>Customer</th><th>Provider</th><th>When</th><th className="right">Total</th><th>Status and payment</th></tr></thead>
               <tbody>
                 {d.items.map((b) => (
                   <tr key={b.id}>
-                    <td className="nowrap"><Link to={`/admin/bookings/${b.id}`}>{b.ref}</Link><span className="tiny muted" style={{ display: "block" }}>Made {fmtShort(b.created_at)}</span></td>
+                    <td className="nowrap"><Link to={`/admin/bookings/${b.id}`}>{b.ref}</Link><span className="tiny muted" style={{ display: "block" }}>{b.category}</span></td>
                     <td>{b.customer}</td>
-                    <td className="soft">{b.category}</td>
                     <td>{b.provider ?? <span className="muted">Not assigned</span>}</td>
                     <td className="nowrap num">{fmtShort(b.start_at)}</td>
                     <td className="right num nowrap">{b.total_pence == null ? <span className="muted">Not agreed</span> : gbp(b.total_pence)}</td>
-                    <td><StatusBadge status={b.status} labels={STATUS} /></td>
-                    <td>
+                    <td className="nowrap">
+                      <StatusBadge status={b.status} labels={STATUS} />
                       <div className="row row-s nowrap-row">
                         <StatusBadge status={b.payment_status} labels={PAYMENT_STATUS} />
                         {b.transfer_status === "blocked" && <Badge tone="yellow">Transfer on hold</Badge>}

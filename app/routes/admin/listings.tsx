@@ -28,7 +28,7 @@ export default function AdminListings() {
   const d = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Service listings" sub="Every listing providers have created. Suspend one to take it out of search and booking." />
+      <PageHead title="Service listings" sub="Suspend a listing to take it out of search and booking." />
       <div className="row between">
         <FilterTabs param="status" keep={["q"]} options={[
           { value: "", label: "All" },
@@ -40,8 +40,8 @@ export default function AdminListings() {
       </div>
       {d.items.length === 0 ? (
         d.filtered
-          ? <Empty icon="search" title="No listings match">Try a different status or search term.</Empty>
-          : <Empty icon="list" title="No listings yet">Listings appear here when approved providers create them.</Empty>
+          ? <Empty title="No listings match" />
+          : <Empty title="No listings yet" />
       ) : (
         <div className="panel">
           <div className="table-wrap">
@@ -66,7 +66,7 @@ export default function AdminListings() {
                       {l.provider_status !== "approved" && <div style={{ marginTop: 4 }}><StatusBadge status={l.provider_status} labels={{ pending: "Provider pending", rejected: "Provider rejected", suspended: "Provider suspended" }} /></div>}
                     </td>
                     <td className="nowrap num">{price(l)}</td>
-                    <td><StatusBadge status={l.status} /></td>
+                    <td className="nowrap"><StatusBadge status={l.status} /></td>
                     <td className="nowrap muted">{fmtShort(l.updated_at)}</td>
                     <td className="right">
                       {l.status === "suspended" ? (

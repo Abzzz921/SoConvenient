@@ -25,14 +25,13 @@ export const meta = () => pageTitle("Automatic matching");
 export default function BookAuto() {
   const { categories, initial, addresses, now } = useLoaderData<typeof loader>();
   return (
-    <div className="wrap section-tight theme-services">
+    <div className="wrap section-tight">
       <div className="stack stack-l">
         <header>
           <Link className="back" to="/services"><Icon name="arrow-left" size={16} />All services</Link>
           <div className="stack stack-s">
-            <span className="eyebrow">Automatic matching</span>
-            <h1>Tell us the job. We'll find someone.</h1>
-            <p className="lede">Your request is offered to approved providers who cover your area and are free at that time, best match first — and never above the price you set.</p>
+            <h1>Match me with a provider</h1>
+            <p className="lede">Your request is offered to approved providers who cover your area and are free at that time, best match first, and never above the price you set.</p>
           </div>
         </header>
         <BookingForm categories={categories} initialCategory={initial} addresses={addresses} now={now} />

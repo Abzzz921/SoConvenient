@@ -3,7 +3,7 @@ import { staffListRequests } from "~/.server/comms";
 import { pageParam, param, q, staffCtx } from "~/.server/load";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
-import { Badge, Empty, FilterTabs, PageHead, Pager, StatusBadge } from "~/components/ui";
+import { Empty, FilterTabs, PageHead, Pager, StatusBadge } from "~/components/ui";
 import { ago } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -23,7 +23,7 @@ export default function AdminRequests() {
   const d = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Custom requests" sub="Things customers asked for that aren't in the catalogue. Each one needs a reply; nothing is fulfilled automatically." />
+      <PageHead title="Custom requests" sub="Each request needs a reply; nothing is fulfilled automatically." />
       <FilterTabs param="status" options={[
         { value: "", label: "All" },
         { value: "new", label: "New" },
@@ -33,8 +33,8 @@ export default function AdminRequests() {
       ]} />
       {d.items.length === 0 ? (
         d.status
-          ? <Empty icon="search" title="No requests with this status">Choose another status to see other requests.</Empty>
-          : <Empty icon="sparkle" title="No custom requests yet">Requests appear here when a customer asks for something that isn't listed.</Empty>
+          ? <Empty title="No requests with this status" />
+          : <Empty title="No custom requests yet" />
       ) : (
         <div className="panel">
           <div className="rows">
@@ -42,12 +42,9 @@ export default function AdminRequests() {
               <Link key={r.id} className="rowlink" to={`/admin/requests/${r.id}`}>
                 <div className="grow stack" style={{ gap: 4 }}>
                   <div className="strong" style={{ overflowWrap: "anywhere" }}>{r.title}</div>
-                  <div className="small muted">{r.ref} · {r.requester}{r.postcode ? ` · ${r.postcode}` : ""} · {ago(r.created_at, d.now)}</div>
-                  <div className="row row-s">
-                    <StatusBadge status={r.status} labels={REQUEST_STATUS} />
-                    <Badge dot={false}>{KIND[r.kind] ?? r.kind}</Badge>
-                  </div>
+                  <div className="small muted">{r.ref} · {KIND[r.kind] ?? r.kind} · {r.requester}{r.postcode ? ` · ${r.postcode}` : ""} · {ago(r.created_at, d.now)}</div>
                 </div>
+                <StatusBadge status={r.status} labels={REQUEST_STATUS} />
                 <Icon name="chevron-right" size={18} className="chev" />
               </Link>
             ))}

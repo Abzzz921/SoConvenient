@@ -235,7 +235,10 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
   // Rendered into <body> so a dialog opened from inside a form never nests one <form> in another.
   return createPortal(
     <dialog ref={ref} className="dialog" aria-labelledby={title ? id : undefined} onClose={onClose} onClick={(e) => e.target === ref.current && onClose()}>
-      <div className="dialog-body">{title && <h3 id={id}>{title}</h3>}{children}</div>
+      <div className="dialog-body">
+        <button type="button" className="dialog-close" aria-label="Close" onClick={onClose}><Icon name="x" size={18} /></button>
+        {title && <h3 id={id}>{title}</h3>}{children}
+      </div>
     </dialog>,
     document.body,
   );
@@ -388,10 +391,9 @@ export function Notice({ tone = "plain", icon, children }: { tone?: "plain" | "i
   return <div className={tone === "plain" ? "notice" : `notice notice-${tone}`} role={tone === "error" ? "alert" : undefined}><Icon name={icon ?? fallback} /><div className="grow">{children}</div></div>;
 }
 
-export function Empty({ icon = "info", title, children, action }: { icon?: IconName; title: string; children?: ReactNode; action?: ReactNode }) {
+export function Empty({ title, children, action }: { icon?: IconName; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty">
-      <div className="empty-icon"><Icon name={icon} size={26} /></div>
       <h3>{title}</h3>
       {children && <p>{children}</p>}
       {action}

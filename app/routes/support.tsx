@@ -33,28 +33,25 @@ export default function Support() {
     <div className="wrap wrap-narrow section-tight">
       <div className="stack stack-l">
         <header className="stack">
-          <span className="eyebrow">Support</span>
-          <h1>How can we help?</h1>
+          <h1>Contact support</h1>
           <p className="lede">Send us a message and a member of the team will reply{user ? " in your account" : " by email"}.</p>
+          {user && <p className="small muted">For a problem with a specific booking or order, open it from <Link className="link" to="/account">your account</Link> so we have the details. <Link className="link" to="/account/support">Your existing conversations</Link></p>}
         </header>
-        {user && <p className="muted">For a problem with a specific booking or order, open it from <Link className="link" to="/account">your account</Link> so we have the details. <Link className="link" to="/account/support">See your existing conversations</Link>.</p>}
         {sent ? (
-          <Notice tone="ok"><b>Message received — reference {sent}.</b><br />We'll reply to the email address you gave. Please keep the reference for your records.</Notice>
+          <Notice tone="ok"><b>Message received. Reference {sent}.</b><br />We'll reply to the email address you gave. Keep the reference for your records.</Notice>
         ) : (
-          <div className="card">
-            <ActionForm<{ id: string; ref: string }> action="support.create" submit="Send message" submitClass="btn btn-l" extra={about ? { entity_type: about.type, entity_id: about.id } : undefined}
-              onDone={(d) => (user ? navigate(`/account/support/${d.id}`) : setSent(d.ref))}>
-              {about && <Notice icon="info">This message will be linked to {about.type} <b>{about.ref}</b>.</Notice>}
-              {!user && (
-                <div className="fields-2">
-                  <Field name="contact_name" label="Your name" required maxLength={100} autoComplete="name" />
-                  <Field name="contact_email" label="Email" type="email" required autoComplete="email" />
-                </div>
-              )}
-              <Field name="subject" label="Subject" required maxLength={150} defaultValue={about ? `Help with ${about.type} ${about.ref}` : ""} />
-              <TextareaField name="message" label="Message" required maxLength={4000} style={{ minHeight: 160 }} placeholder="Tell us what's happened and how we can help." />
-            </ActionForm>
-          </div>
+          <ActionForm<{ id: string; ref: string }> action="support.create" submit="Send message" extra={about ? { entity_type: about.type, entity_id: about.id } : undefined}
+            onDone={(d) => (user ? navigate(`/account/support/${d.id}`) : setSent(d.ref))}>
+            {about && <Notice icon="info">This message will be linked to {about.type} <b>{about.ref}</b>.</Notice>}
+            {!user && (
+              <div className="fields-2">
+                <Field name="contact_name" label="Your name" required maxLength={100} autoComplete="name" />
+                <Field name="contact_email" label="Email" type="email" required autoComplete="email" />
+              </div>
+            )}
+            <Field name="subject" label="Subject" required maxLength={150} defaultValue={about ? `Help with ${about.type} ${about.ref}` : ""} />
+            <TextareaField name="message" label="Message" required maxLength={4000} style={{ minHeight: 160 }} placeholder="What's happened, and how can we help?" />
+          </ActionForm>
         )}
         <p className="small muted">If someone is in danger or there's an emergency, call 999. SoConvenient support can't respond to emergencies.</p>
       </div>

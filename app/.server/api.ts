@@ -7,6 +7,7 @@ import * as auth from "./auth";
 import * as bookings from "./bookings";
 import * as comms from "./comms";
 import { AppError, can, requireUser, run, type Capability, type Ctx } from "./core";
+import { deliverNotificationEmails } from "./email";
 import * as orders from "./orders";
 import * as payments from "./payments";
 import * as providers from "./providers";
@@ -61,7 +62,7 @@ def("payment.sync", "user", z.object({ payment_id: id }), (ctx, i) => payments.s
 
 // Support and custom requests
 def("support.create", "public", z.object({ subject: s(150), message: s(4000), entity_type: z.preprocess((v) => (empty(v) ? null : v), z.enum(["booking", "order"]).nullable()).default(null), entity_id: ido, contact_name: so(100), contact_email: z.preprocess((v) => (empty(v) ? null : v), email.nullable()).default(null) }), (ctx, i) => comms.createCase(ctx, i));
-def("support.update", "support", z.object({ id, action: z.enum(["assign_me", "unassign", "resolve", "reopen"]), resolution: so(2000) }), (ctx, i) => comms.staffUpdateCase(ctx, i));
+def("support.update", "support", z.object({ id, action: z.enum(["assign_me", "unassign", "assign_to", "resolve", "reopen"]), resolution: so(2000), assign_to: ido }), (ctx, i) => comms.staffUpdateCase(ctx, i));
 def("request.create", "user", z.object({ kind: z.enum(["service", "product", "other"]), title: s(150), description: s(4000), postcode: so(10), attachment_keys: keys }), (ctx, i) => comms.createRequest(ctx, i));
 def("request.decide", "requests", z.object({ id, status: z.enum(["info_requested", "approved", "declined"]), note: s(2000) }), (ctx, i) => comms.staffDecideRequest(ctx, i));
 
@@ -69,7 +70,9 @@ def("request.decide", "requests", z.object({ id, status: z.enum(["info_requested
 def("provider.apply", "user", z.object({ type: z.enum(["individual", "company"]), display_name: s(80), legal_name: s(120), company_number: so(20), bio: so(1500), phone, base_postcode: s(10), uk_wide: bool, areas: so(600), category_ids: z.array(id).max(30).default([]) }), (ctx, i) => providers.applyProvider(ctx, i));
 def("provider.requestCategory", "user", z.object({ category_id: id }), (ctx, i) => providers.requestCategory(ctx, i));
 def("document.add", "user", z.object({ context: z.enum(["provider", "driver"]), kind: s(40), upload_key: s(200), expires_on: dateo }), (ctx, i) => providers.addDocument(ctx, i));
+def("document.remove", "user", z.object({ id }), (ctx, i) => providers.removeDocument(ctx, i));
 def("provider.profile", "user", z.object({ display_name: s(80), bio: so(1500), phone, base_postcode: s(10), uk_wide: bool, areas: so(600), avatar_key: so(200) }), (ctx, i) => providers.updateProviderProfile(ctx, i));
+def("provider.avatar.remove", "user", none, (ctx) => providers.removeProviderAvatar(ctx));
 def("provider.flags", "provider", z.object({ online: bool.optional(), auto_accept: bool.optional() }), (ctx, i) => providers.setProviderFlags(ctx, i));
 def("provider.availability", "provider", z.object({ hours: z.array(z.object({ weekday: int(0, 6), start: s(5), end: s(5) })).max(21) }), (ctx, i) => providers.saveAvailability(ctx, i));
 def("provider.block.add", "provider", z.object({ start_at: int(0, 4e12), end_at: int(0, 4e12), note: so(200) }), (ctx, i) => providers.addBlock(ctx, i));
@@ -79,6 +82,9 @@ def("listing.save", "provider", z.object({
   duration_minutes: int(15, 1440).default(60), urgent_available: bool, urgent_price_gbp: gbpo, allow_manual: bool, allow_auto: bool, image_key: so(200),
 }), (ctx, i) => providers.saveListing(ctx, { ...i, price_pence: i.price_gbp, urgent_price_pence: i.urgent_price_gbp, min_minutes: i.min_hours == null ? null : Math.round(i.min_hours * 60) }));
 def("listing.publish", "provider", z.object({ id, publish: bool }), (ctx, i) => providers.setListingPublished(ctx, i));
+def("listing.archive", "provider", z.object({ id }), (ctx, i) => providers.setListingArchived(ctx, { id: i.id, archive: true }));
+def("listing.restore", "provider", z.object({ id }), (ctx, i) => providers.setListingArchived(ctx, { id: i.id, archive: false }));
+def("listing.photo.remove", "provider", z.object({ id }), (ctx, i) => providers.removeListingPhoto(ctx, i));
 def("stripe.onboard", "provider", none, (ctx) => payments.connectOnboard(ctx));
 def("stripe.refresh", "provider", none, (ctx) => payments.connectRefresh(ctx));
 def("stripe.dashboard", "provider", none, (ctx) => payments.connectDashboard(ctx));
@@ -115,6 +121,7 @@ def("order.substitution", "user", z.object({ substitution_id: id, approve: bool 
 
 // Shoppers / drivers
 def("driver.apply", "user", z.object({ legal_name: s(120), phone, base_postcode: s(10), vehicle: so(80), areas: so(600) }), (ctx, i) => orders.applyDriver(ctx, i));
+def("driver.profile", "user", z.object({ phone, base_postcode: s(10), vehicle: so(80), areas: so(600) }), (ctx, i) => orders.updateDriverProfile(ctx, i));
 def("driver.available", "driver", z.object({ available: bool }), (ctx, i) => orders.setDriverAvailable(ctx, i));
 def("driver.accept", "driver", z.object({ order_id: id }), (ctx, i) => orders.driverAccept(ctx, i));
 def("driver.decline", "driver", z.object({ order_id: id }), (ctx, i) => orders.driverDecline(ctx, i));
@@ -134,12 +141,14 @@ const reviewAction = z.enum(["approve", "reject", "suspend", "reinstate"]);
 def("admin.user.status", "users.manage", z.object({ user_id: id, status: z.enum(["active", "suspended"]), reason }), (ctx, i) => admin.setUserStatus(ctx, i));
 def("admin.user.role", "staff.manage", z.object({ user_id: id, role: z.enum(["admin", "operations", "support"]), grant: bool, reason }), (ctx, i) => admin.setUserRole(ctx, i));
 def("admin.provider.review", "applications", z.object({ user_id: id, action: reviewAction, reason }), (ctx, i) => admin.reviewProvider(ctx, i));
+def("admin.provider.payoutHold", "finance", z.object({ user_id: id, hold: bool, reason }), (ctx, i) => admin.setProviderPayoutHold(ctx, i));
 def("admin.provider.category", "applications", z.object({ user_id: id, category_id: id, status: z.enum(["approved", "rejected", "pending"]), expires_on: dateo, note: so(500) }), (ctx, i) => admin.reviewProviderCategory(ctx, i));
 def("admin.document.review", "applications", z.object({ id, status: z.enum(["accepted", "rejected"]), note: so(500) }), (ctx, i) => admin.reviewDocument(ctx, i));
 def("admin.driver.review", "applications", z.object({ user_id: id, action: reviewAction, reason, checks_expire_on: dateo }), (ctx, i) => admin.reviewDriver(ctx, i));
 def("admin.driver.provisionStaff", "staff.manage", z.object({ user_id: id, phone, base_postcode: s(10), reason }), async (ctx, i) => admin.provisionStaffShopper(ctx, { ...i, base_postcode: (await providers.lookupPostcode(ctx, i.base_postcode)).postcode }));
 def("admin.category.save", "taxonomy", z.object({ id: ido, parent_id: ido, name: s(80), description: so(500), kind: z.enum(["service", "retail"]), icon: so(30), regulated: bool, required_checks: so(500), active: bool, bookings_enabled: bool }), (ctx, i) => admin.saveCategory(ctx, i));
 def("admin.category.move", "taxonomy", z.object({ id, direction: z.enum(["up", "down"]) }), (ctx, i) => admin.moveCategory(ctx, i));
+def("admin.category.delete", "taxonomy", z.object({ id }), (ctx, i) => admin.deleteCategory(ctx, i));
 def("admin.listing.moderate", "catalogue", z.object({ id, action: z.enum(["suspend", "restore"]), note: reason }), (ctx, i) => admin.moderateListing(ctx, i));
 def("admin.review.moderate", "reviews", z.object({ id, action: z.enum(["hide", "publish", "dismiss"]), reason }), (ctx, i) => admin.moderateReview(ctx, i));
 def("admin.setting.update", "settings", z.object({ key: s(60), value: z.union([z.string().max(40), z.number(), z.boolean(), z.null()]).default(null), value_gbp: gbpo, unset: bool, reason: so(500) }), (ctx, i) =>
@@ -150,11 +159,12 @@ const dayHours = z.object({ open: z.string().max(5).optional(), close: z.string(
 def("admin.branch.save", "catalogue", z.object({ id: ido, retailer_id: id, name: s(100), address: s(250), postcode: s(10), hours: z.record(z.string(), dayHours).default({}), hours_source: so(300), published: bool, checkout_enabled: bool }), (ctx, i) =>
   retail.saveBranch(ctx, { ...i, hours: retail.parseHours(i.hours) }));
 def("admin.coverage.save", "catalogue", z.object({ outwards: s(1000), note: so(200), remove: bool }), (ctx, i) => retail.saveCoverage(ctx, i));
-def("admin.slot.save", "catalogue", z.object({ id: ido, weekdays: z.array(int(0, 6)).max(7).default([]), start: s(5), end: s(5), capacity: int(0, 500), active: bool }), (ctx, i) => retail.saveSlot(ctx, i));
+def("admin.slot.save", "catalogue", z.object({ id: ido, weekdays: z.array(int(0, 6)).max(7).default([]), start: s(5), end: s(5), capacity: int(0, 500), active: bool.optional() }), (ctx, i) => retail.saveSlot(ctx, i));
 def("admin.product.save", "catalogue", z.object({
   id: ido, branch_id: id, category_id: ido, name: s(120), brand: so(80), description: so(2000), image_key: so(200), source: so(200), checked_on: dateo, age_restricted: bool, orderable: bool, publish: bool,
   variants: z.array(z.object({ id: ido, label: z.string().trim().max(60).default(""), unit: so(40), cost_gbp: gbp, availability: z.enum(["unknown", "in_stock", "out_of_stock"]).default("unknown"), active: bool })).min(1, "Add at least one variant.").max(40),
 }), (ctx, i) => retail.saveProduct(ctx, { ...i, variants: i.variants.map((v) => ({ ...v, cost_pence: v.cost_gbp })) }));
+def("admin.product.image.remove", "catalogue", z.object({ id }), (ctx, i) => retail.removeProductImage(ctx, i));
 def("admin.product.status", "catalogue", z.object({ id, status: z.enum(["draft", "published", "archived"]) }), (ctx, i) => retail.setProductStatus(ctx, i));
 def("admin.product.import", "catalogue", z.object({ branch_id: id, csv: z.string().min(1, "Choose a CSV file.").max(600_000), commit: bool }), (ctx, i) => retail.importProducts(ctx, i));
 def("admin.booking.assign", "bookings.manage", z.object({ booking_id: id, listing_id: id, reason }), (ctx, i) => bookings.staffAssign(ctx, i));
@@ -220,6 +230,8 @@ async function runAction(ctx: Ctx, request: Request, name: string): Promise<Resp
     }
     const input = action.schema.parse(body ?? {});
     const result = (await action.run(ctx, input as never, request)) as { cookie?: string; data?: unknown } | undefined;
+    // Email copies of any transaction alerts this action created go out after the response, never before the write.
+    ctx.waitUntil(deliverNotificationEmails(ctx));
     const headers = new Headers({ "Cache-Control": "no-store" });
     if (result && typeof result === "object" && "cookie" in result && typeof result.cookie === "string") {
       headers.set("Set-Cookie", result.cookie);
@@ -252,13 +264,17 @@ export async function handleApi(request: Request, env: Env, exec?: { waitUntil(p
     const origin = env.APP_URL || url.origin;
     return new Response(`User-agent: *\nDisallow: /account\nDisallow: /provider\nDisallow: /driver\nDisallow: /admin\nDisallow: /api/\nDisallow: /files/\nDisallow: /basket\nDisallow: /checkout\nDisallow: /book\nDisallow: /setup\nDisallow: /reset\nDisallow: /verify\nSitemap: ${origin}/sitemap.xml\n`, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
   }
+  // Browsers ask for /favicon.ico whatever the page declares; the real icon is the SVG.
+  if (path === "/favicon.ico") return new Response(null, { status: 302, headers: { Location: "/favicon.svg", "Cache-Control": "public, max-age=86400" } });
   const isApi = path.startsWith("/api/");
   if (!isApi && !path.startsWith("/media/") && !path.startsWith("/files/") && path !== "/sitemap.xml") return null;
   try {
     if (path === "/api/stripe/webhook" && request.method === "POST") {
       // Authenticated by Stripe's signature over the raw body, not by cookies or origin.
       const ctx = await auth.makeCtx(new Request(request.url, { headers: {} }), env, exec);
-      return await payments.handleWebhook(ctx, request);
+      const res = await payments.handleWebhook(ctx, request);
+      ctx.waitUntil(deliverNotificationEmails(ctx));
+      return res;
     }
     const ctx = await auth.makeCtx(request, env, exec);
     if (path === "/sitemap.xml") return await sitemap(ctx, env.APP_URL || url.origin);
@@ -299,6 +315,8 @@ export async function runScheduled(env: Env): Promise<void> {
     ["orders", () => orders.expireStaleOrders(ctx)],
     ["uploads", () => purgeOrphanUploads(ctx)],
     ["transfers", () => payments.retryBlockedTransfers(ctx)],
+    ["completions", () => bookings.autoConfirmCompletions(ctx)],
+    ["emails", () => deliverNotificationEmails(ctx)],
     ["cleanup", async () => {
       await run(ctx.db, "DELETE FROM rate_limits WHERE bucket < ?", ctx.now - 2 * 86_400_000);
       await run(ctx.db, "DELETE FROM sessions WHERE expires_at < ?", ctx.now - 7 * 86_400_000);

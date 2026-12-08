@@ -4,7 +4,7 @@ import { getCase } from "~/.server/comms";
 import { can } from "~/.server/core";
 import { q, staffCtx } from "~/.server/load";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, Badge, Notice, PageHead, Panel, StatusBadge, Thread, Timeline, useLiveRefresh } from "~/components/ui";
+import { ActionButton, Notice, PageHead, Panel, StatusBadge, Thread, Timeline, useAction, useLiveRefresh } from "~/components/ui";
 import { fmtDateTime } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -27,6 +27,21 @@ export const meta = () => pageTitle("Support case");
 const CASE_STATUS: Record<string, string> = { open: "Needs a reply", pending: "Waiting for customer", resolved: "Resolved" };
 const EVENTS: Record<string, string> = { opened: "Case opened", assigned: "Assigned", unassigned: "Unassigned", resolved: "Resolved", reopened: "Reopened" };
 
+/** Hand the case to a colleague. Choosing a name assigns it straight away. */
+function AssignTo({ caseId, staff }: { caseId: string; staff: { id: string; name: string }[] }) {
+  const { run, busy } = useAction();
+  return (
+    <div className="field">
+      <label htmlFor="assign-to">Assign to</label>
+      <select id="assign-to" className="select" value="" disabled={busy}
+        onChange={(e) => { if (e.target.value) void run("support.update", { id: caseId, action: "assign_to", assign_to: e.target.value }, { success: "Case assigned" }); }}>
+        <option value="">Choose a colleague</option>
+        {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+      </select>
+    </div>
+  );
+}
+
 export default function AdminCase() {
   const d = useLoaderData<typeof loader>();
   const c = d.case;
@@ -34,10 +49,11 @@ export default function AdminCase() {
   useLiveRefresh(20_000, !resolved);
   const guest = c.user_id == null;
   const entityPath = c.entity_type === "booking" ? `/admin/bookings/${c.entity_id}` : `/admin/orders/${c.entity_id}`;
+  const colleagues = d.assignable.filter((s) => s.id !== d.me && s.id !== c.assigned_to);
   return (
     <div className="stack stack-l">
-      <PageHead back="/admin/support" backLabel="All cases" eyebrow={`Case ${c.ref}`} title={c.subject}
-        actions={<><StatusBadge status={c.status} labels={CASE_STATUS} />{c.kind === "dispute" && <Badge tone="red">Dispute</Badge>}</>} />
+      <PageHead back="/admin/support" backLabel="All cases" title={c.subject} sub={`Case ${c.ref}${c.kind === "dispute" ? " · dispute" : ""}`}
+        actions={<StatusBadge status={c.status} labels={CASE_STATUS} />} />
       <div className="split">
         <div className="stack stack-l">
           {resolved && (
@@ -89,6 +105,7 @@ export default function AdminCase() {
                 {c.assigned_to !== d.me && <ActionButton action="support.update" body={{ id: c.id, action: "assign_me" }} className="btn btn-secondary btn-s" success="Case assigned to you">Assign to me</ActionButton>}
                 {c.assigned_to != null && <ActionButton action="support.update" body={{ id: c.id, action: "unassign" }} className="btn btn-ghost btn-s" success="Case unassigned">Unassign</ActionButton>}
               </div>
+              {colleagues.length > 0 && <AssignTo caseId={c.id} staff={colleagues} />}
               <hr />
               {resolved ? (
                 <ActionButton action="support.update" body={{ id: c.id, action: "reopen" }} className="btn btn-secondary" confirm="The case goes back into the open queue." title="Reopen case" success="Case reopened">Reopen case</ActionButton>

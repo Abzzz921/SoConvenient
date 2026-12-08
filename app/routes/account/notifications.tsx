@@ -18,12 +18,12 @@ export default function Notifications() {
   return (
     <div className="stack stack-l">
       <PageHead title="Notifications" actions={unread ? <ActionButton action="notifications.read" body={{ id: "" }} className="btn btn-secondary btn-s">Mark all as read</ActionButton> : undefined} />
-      {items.length === 0 ? <Empty icon="bell" title="Nothing yet">Updates about your bookings, orders and messages appear here.</Empty> : (
+      {items.length === 0 ? <Empty title="No notifications">Updates about your bookings, orders and messages appear here.</Empty> : (
         <div className="panel"><div className="rows">
           {items.map((n) => {
             const inner = (
               <>
-                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: n.read_at ? "transparent" : "var(--tangerine)", flex: "none" }} />
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: n.read_at ? "transparent" : "var(--brand)", flex: "none" }} />
                 <div className="grow"><div className={n.read_at ? "" : "strong"}>{n.title}</div>{n.body && <div className="small muted">{n.body}</div>}<div className="tiny muted">{ago(n.created_at, now)}</div></div>
               </>
             );

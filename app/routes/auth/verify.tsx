@@ -16,9 +16,9 @@ export default function Verify() {
   const { verified, signedIn } = useLoaderData<typeof loader>();
   return (
     <AuthCard title={verified ? "Email confirmed" : "This link didn't work"}>
-      {verified ? <Notice tone="ok">Thanks — your email address is confirmed.</Notice>
+      {verified ? <Notice tone="ok">Your email address is confirmed.</Notice>
         : <Notice tone="warn">The link is invalid, has expired or has already been used. You can request a new one from your account.</Notice>}
-      <Link className="btn btn-l btn-block" to={signedIn ? "/account" : "/signin"}>{signedIn ? "Go to your account" : "Sign in"}</Link>
+      <Link className="btn btn-block" to={signedIn ? "/account" : "/signin"}>{signedIn ? "Go to your account" : "Sign in"}</Link>
     </AuthCard>
   );
 }

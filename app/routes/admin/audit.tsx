@@ -40,12 +40,12 @@ export default function AdminAudit() {
   const d = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Audit log" sub="A permanent record of sensitive actions: who did what, to which record, and why. Newest first." />
+      <PageHead title="Audit log" sub="A permanent record of sensitive actions. Newest first." />
       <SearchForm placeholder="Search action, record ID, staff name or reason" />
       {d.items.length === 0 ? (
         d.query
-          ? <Empty icon="search" title="No entries match">Try a different action, record ID, name or reason.</Empty>
-          : <Empty icon="file" title="Nothing recorded yet">Entries appear here as staff and the system take audited actions.</Empty>
+          ? <Empty title="No entries match" />
+          : <Empty title="Nothing recorded yet" />
       ) : (
         <div className="panel">
           <div className="table-wrap">
@@ -59,13 +59,13 @@ export default function AdminAudit() {
                     <td className="nowrap muted" style={{ verticalAlign: "top" }}>{fmtShort(a.created_at)}</td>
                     <td className="nowrap" style={{ verticalAlign: "top" }}>{a.actor ?? <span className="muted">System</span>}</td>
                     <td className="nowrap strong" style={{ verticalAlign: "top" }}>{a.action}</td>
-                    <td style={{ verticalAlign: "top" }}>
+                    <td className="nowrap" style={{ verticalAlign: "top" }}>
                       {a.entity_type ? (
                         <>
                           <div>{a.entity_type}</div>
                           {a.entity_id && (a.href
-                            ? <Link className="small" to={a.href} style={{ overflowWrap: "anywhere" }}>{a.entity_id}</Link>
-                            : <div className="small muted" style={{ overflowWrap: "anywhere" }}>{a.entity_id}</div>)}
+                            ? <Link className="small num" to={a.href}>{a.entity_id}</Link>
+                            : <div className="small muted num">{a.entity_id}</div>)}
                         </>
                       ) : <span className="muted">—</span>}
                     </td>

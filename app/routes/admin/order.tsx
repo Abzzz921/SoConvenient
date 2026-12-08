@@ -45,11 +45,13 @@ export default function AdminOrder() {
 function StaffTools({ data, drivers, caps, me }: { data: OrderData; drivers: Driver[]; caps: Caps; me: string }) {
   const o = data.order;
   const netPaid = o.paid_pence - o.refunded_pence;
-  const refundable = Math.min(netPaid, o.total_pence);
+  // A cancelled order should hold nothing, so everything still held can be returned; otherwise the cap is the order total.
+  const cancelled = o.status === "cancelled";
+  const refundable = cancelled ? netPaid : Math.min(netPaid, o.total_pence);
   const canOffer = caps.manage && o.status === "placed" && !data.driver;
   const canUnassign = caps.manage && Boolean(data.driver) && UNASSIGNABLE.includes(o.status);
   const canCancel = caps.manage && CANCELLABLE.includes(o.status);
-  const canRefund = caps.refunds && o.status !== "cancelled" && refundable > 0;
+  const canRefund = caps.refunds && refundable > 0;
   const others = canUnassign || canRefund || canCancel;
 
   return (
@@ -68,10 +70,9 @@ function StaffTools({ data, drivers, caps, me }: { data: OrderData; drivers: Dri
                   <div key={dr.user_id} className="row between nowrap-row">
                     <div className="grow">
                       <div className="strong small">{dr.legal_name}{dr.user_id === me ? " (you)" : ""}</div>
-                      <div className="row row-s" style={{ marginTop: 4 }}>
+                      <div className="row row-s" style={{ marginTop: 2 }}>
                         <Badge tone={dr.available ? "green" : "plain"}>{dr.available ? "Available" : "Not available"}</Badge>
-                        {dr.is_staff_shopper === 1 && <Badge tone="ink" dot={false}>SoConvenient team</Badge>}
-                        <span className="tiny muted">{dr.active_orders} active {dr.active_orders === 1 ? "order" : "orders"}</span>
+                        <span className="tiny muted">{dr.is_staff_shopper === 1 ? "SoConvenient team · " : ""}{dr.active_orders} active {dr.active_orders === 1 ? "order" : "orders"}</span>
                       </div>
                     </div>
                     <ActionButton action="admin.order.offer" body={{ order_id: o.id, driver_id: dr.user_id }} className="btn btn-secondary btn-s"
@@ -99,7 +100,9 @@ function StaffTools({ data, drivers, caps, me }: { data: OrderData; drivers: Dri
             {canRefund && (
               <DialogButton label="Refund the customer" title="Refund the customer" className="btn btn-secondary btn-block">
                 {(close) => <RefundForm entityType="order" entityId={o.id} maxPence={refundable} onDone={close}
-                  note="The refund goes to the customer's original payment method through Stripe. The order total is lowered by what Stripe actually returns. Items that weren't bought are refunded automatically — use this for goodwill or corrections." />}
+                  note={cancelled
+                    ? `This order is cancelled and ${gbp(refundable)} of the customer's payment is still held. The refund goes to their original payment method through Stripe.`
+                    : "The refund goes to the customer's original payment method through Stripe. The order total is lowered by what Stripe actually returns. Items that weren't bought are refunded automatically — use this for goodwill or corrections."} />}
               </DialogButton>
             )}
             {canCancel && (
@@ -137,7 +140,7 @@ function Offers({ data }: { data: OrderData }) {
       ) : (
         <div className="rows">
           {data.offers.map((f) => (
-            <div key={f.id} className="row between nowrap-row" style={{ padding: "12px 20px" }}>
+            <div key={f.id} className="row between nowrap-row" style={{ padding: "12px 18px" }}>
               <div className="grow">
                 <div className="strong small">{f.legal_name}</div>
                 <div className="tiny muted">Offered {fmtShort(f.created_at)}</div>

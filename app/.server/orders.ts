@@ -1,10 +1,10 @@
 // Retail orders: checkout, shopper/driver fulfilment, customer-approved substitutions and reconciliation.
 // Nothing is charged above what the customer has explicitly approved and paid; anything not bought is refunded.
-import { fmtSlot } from "~/shared/format";
+import { fmtSlot, normalisePostcode } from "~/shared/format";
 import { orderTotals, unitPrice, type RetailKind } from "~/shared/pricing";
-import { AppError, all, auditStmt, bad, can, conflict, eventStmt, ledgerStmt, like, newId, newRef, notFound, notifyStmt, one, page, parseJson, rateLimit, run, stmt, unavailable, type Ctx, requireCap } from "./core";
+import { AppError, alertStaff, all, areaCovers, auditStmt, bad, can, conflict, eventStmt, forbidden, ledgerStmt, like, newId, newRef, notFound, notifyStmt, one, page, parseJson, rateLimit, run, stmt, unavailable, type Ctx, requireCap } from "./core";
 import { createCheckout, onPaymentPaid, paymentMeta, refundEntity } from "./payments";
-import { lookupPostcode, parseAreas } from "./providers";
+import { checksCurrent, lookupPostcode, parseAreas } from "./providers";
 import { availableSlots, feeFor, isCovered, minimumFor, type BranchRow } from "./retail";
 import { getSettings, retailReadiness } from "./settings";
 
@@ -113,7 +113,7 @@ export async function payOrder(ctx: Ctx, input: { order_id: string }) {
 onPaymentPaid("order", async (ctx, payment) => {
   await run(ctx.db, "DELETE FROM cart_items WHERE user_id = ? AND variant_id IN (SELECT variant_id FROM order_items WHERE order_id = ?)", payment.user_id, payment.entity_id);
   const o = await getRow(ctx, payment.entity_id);
-  if (o) await notifyStmt(ctx, o.customer_id, "Order placed", `Order ${o.ref} is paid and placed.`, `/account/orders/${o.id}`).run();
+  if (o) await notifyStmt(ctx, o.customer_id, "Order placed", `Order ${o.ref} is paid and placed.`, `/account/orders/${o.id}`, "payment.received").run();
 });
 // An adjustment payment is the customer's fresh authorisation for a dearer substitution.
 onPaymentPaid("order_adjustment", async (ctx, payment) => {
@@ -130,6 +130,20 @@ export async function applyDriver(ctx: Ctx, input: { legal_name: string; phone: 
   if (existing && existing.status !== "rejected") throw bad("You already have a shopper/driver application.");
   if (existing) await run(ctx.db, "UPDATE driver_profiles SET legal_name=?, phone=?, base_postcode=?, vehicle=?, areas=?, status='pending', review_reason=NULL, submitted_at=?, updated_at=? WHERE user_id=?", input.legal_name, input.phone, geo.postcode, input.vehicle, JSON.stringify(areas), ctx.now, ctx.now, user.id);
   else await run(ctx.db, "INSERT INTO driver_profiles (user_id, legal_name, phone, base_postcode, vehicle, areas, submitted_at, updated_at) VALUES (?,?,?,?,?,?,?,?)", user.id, input.legal_name, input.phone, geo.postcode, input.vehicle, JSON.stringify(areas), ctx.now, ctx.now);
+  await alertStaff(ctx, "applications", "New shopper/driver application", input.legal_name, `/admin/applications/driver/${user.id}`);
+  return {};
+}
+
+/** Contact and working details a shopper/driver may keep up to date. The legal name is part of the vetted identity and only changes through staff. */
+export async function updateDriverProfile(ctx: Ctx, input: { phone: string; base_postcode: string; vehicle: string | null; areas: string | null }) {
+  const user = ctx.user!;
+  const current = await one<{ status: string; base_postcode: string }>(ctx.db, "SELECT status, base_postcode FROM driver_profiles WHERE user_id = ?", user.id);
+  if (!current) throw notFound();
+  if (current.status === "suspended" || current.status === "rejected") throw forbidden("This shopper/driver account can't be edited.");
+  const areas = parseAreas(input.areas);
+  const norm = normalisePostcode(input.base_postcode);
+  const postcode = norm && norm.postcode === current.base_postcode ? norm.postcode : (await lookupPostcode(ctx, input.base_postcode)).postcode;
+  await run(ctx.db, "UPDATE driver_profiles SET phone = ?, base_postcode = ?, vehicle = ?, areas = ?, updated_at = ? WHERE user_id = ?", input.phone, postcode, input.vehicle, JSON.stringify(areas), ctx.now, user.id);
   return {};
 }
 
@@ -138,13 +152,19 @@ export async function setDriverAvailable(ctx: Ctx, input: { available: boolean }
   return {};
 }
 
-/** Approved, active and with unexpired checks — the bar for receiving any order. */
+/** Approved, active, with unexpired checks and no accepted document that has since expired — the bar for receiving any order. */
+const DRIVER_ELIGIBLE = `d.status = 'approved' AND u.status = 'active' AND (d.checks_expire_at IS NULL OR d.checks_expire_at > ?1) AND ${checksCurrent("driver", "d.user_id", "?1")}`;
 async function eligibleDriver(ctx: Ctx, userId: string) {
-  return one<{ user_id: string; legal_name: string; available: number; is_staff_shopper: number }>(
+  return one<{ user_id: string; legal_name: string; available: number; is_staff_shopper: number; areas: string }>(
     ctx.db,
-    "SELECT d.user_id, d.legal_name, d.available, d.is_staff_shopper FROM driver_profiles d JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND d.status = 'approved' AND u.status = 'active' AND (d.checks_expire_at IS NULL OR d.checks_expire_at > ?)",
-    userId, ctx.now);
+    `SELECT d.user_id, d.legal_name, d.available, d.is_staff_shopper, d.areas FROM driver_profiles d JOIN users u ON u.id = d.user_id WHERE ${DRIVER_ELIGIBLE} AND d.user_id = ?2`,
+    ctx.now, userId);
 }
+/** A driver who has listed service areas works only in them; one who has listed none takes any area we deliver to. */
+const inDriverAreas = (areas: string, outward: string) => {
+  const list = parseJson<string[]>(areas, []);
+  return list.length === 0 || areaCovers(list, outward);
+};
 
 // Assignment ----------------------------------------------------------------------------
 /** Claim an open order (from the queue or an offer). Exactly one driver can succeed. */
@@ -154,6 +174,11 @@ export async function driverAccept(ctx: Ctx, input: { order_id: string }) {
   if (!driver) throw new AppError(403, "Your shopper/driver account isn't currently eligible for orders.");
   const offered = await one(ctx.db, "SELECT 1 FROM order_offers WHERE order_id = ? AND driver_id = ? AND status = 'offered'", input.order_id, user.id);
   if (!offered && !driver.available) throw conflict("Switch yourself to available to take orders from the queue.");
+  // The open queue is limited to the driver's own areas. An order staff offered to them directly is theirs to take wherever it is.
+  if (!offered) {
+    const target = await one<{ addr_outward: string }>(ctx.db, "SELECT addr_outward FROM orders WHERE id = ? AND status = 'placed' AND driver_id IS NULL", input.order_id);
+    if (target && !inDriverAreas(driver.areas, target.addr_outward)) throw forbidden("This order is outside the areas you've said you cover.");
+  }
   const claimed = await run(ctx.db, "UPDATE orders SET driver_id = ?, status = 'assigned' WHERE id = ? AND driver_id IS NULL AND status = 'placed'", user.id, input.order_id);
   if (!claimed) throw conflict("This order has already been taken.");
   const o = (await getRow(ctx, input.order_id))!;
@@ -161,7 +186,7 @@ export async function driverAccept(ctx: Ctx, input: { order_id: string }) {
     stmt(ctx.db, "UPDATE order_offers SET status = 'accepted', responded_at = ? WHERE order_id = ? AND driver_id = ? AND status = 'offered'", ctx.now, o.id, user.id),
     stmt(ctx.db, "UPDATE order_offers SET status = 'withdrawn', responded_at = ? WHERE order_id = ? AND status = 'offered'", ctx.now, o.id),
     eventStmt(ctx, "order", o.id, "assigned", `${driver.legal_name.split(" ")[0]} will shop this order`),
-    notifyStmt(ctx, o.customer_id, "Shopper assigned", `A shopper has been assigned to order ${o.ref}.`, `/account/orders/${o.id}`),
+    notifyStmt(ctx, o.customer_id, "Shopper assigned", `A shopper has been assigned to order ${o.ref}.`, `/account/orders/${o.id}`, "order.assigned"),
   ]);
   return {};
 }
@@ -272,7 +297,7 @@ async function createProposal(ctx: Ctx, o: OrderRow, item: ItemRow, p: { kind: "
       id, o.id, item.id, p.kind, p.name, p.variant_label, p.qty, p.unit_cost_pence, unitPrice(p.unit_cost_pence, o.kind), p.image_key, p.note, ctx.user!.id, ctx.now + (settings.substitution_timeout_minutes ?? 10) * 60_000, ctx.now),
     stmt(ctx.db, "UPDATE orders SET status = 'awaiting_substitution' WHERE id = ? AND status = 'shopping'", o.id),
     eventStmt(ctx, "order", o.id, p.kind === "replacement" ? "substitution_proposed" : "price_change_proposed", `${item.name} → ${p.name}`),
-    notifyStmt(ctx, o.customer_id, "Your shopper needs a decision", `${item.name} ${p.kind === "replacement" ? "isn't available — a replacement is suggested" : "costs more than listed"}. Please respond for order ${o.ref}.`, `/account/orders/${o.id}`),
+    notifyStmt(ctx, o.customer_id, "Your shopper needs a decision", `${item.name} ${p.kind === "replacement" ? "isn't available — a replacement is suggested" : "costs more than listed"}. Please respond for order ${o.ref}.`, `/account/orders/${o.id}`, "order.substitution"),
   ]);
   return id;
 }
@@ -388,7 +413,7 @@ export async function markDelivered(ctx: Ctx, input: { order_id: string; proof_k
   await ctx.db.batch([
     stmt(ctx.db, "DELETE FROM locations WHERE entity_type = 'order' AND entity_id = ?", o.id),
     eventStmt(ctx, "order", o.id, "delivered", input.note),
-    notifyStmt(ctx, o.customer_id, "Delivered", `Order ${o.ref} has been delivered.`, `/account/orders/${o.id}`),
+    notifyStmt(ctx, o.customer_id, "Delivered", `Order ${o.ref} has been delivered.`, `/account/orders/${o.id}`, "order.delivered"),
     ledgerStmt(ctx, `retail_margin:${o.id}`, "retail_margin", "order", o.id, margin),
     ledgerStmt(ctx, `retail_fee:${o.id}`, "retail_fee", "order", o.id, o.fee_pence + o.adjust_pence),
     ledgerStmt(ctx, `receipt_cost:${o.id}`, "receipt_cost", "order", o.id, -(o.receipt_pence ?? 0), null, external ? "Paid by driver — reimbursement owed" : "Paid by SoConvenient staff"),
@@ -412,7 +437,7 @@ async function doCancelOrder(ctx: Ctx, o: OrderRow, reason: string, from: string
     stmt(ctx.db, "UPDATE order_offers SET status = 'withdrawn', responded_at = ? WHERE order_id = ? AND status = 'offered'", ctx.now, o.id),
     stmt(ctx.db, "DELETE FROM locations WHERE entity_type = 'order' AND entity_id = ?", o.id),
     eventStmt(ctx, "order", o.id, "cancelled", reason),
-    ...others.map((id) => notifyStmt(ctx, id, "Order cancelled", `Order ${o.ref} was cancelled: ${reason}`, id === o.customer_id ? `/account/orders/${o.id}` : "/driver")),
+    ...others.map((id) => notifyStmt(ctx, id, "Order cancelled", `Order ${o.ref} was cancelled: ${reason}`, id === o.customer_id ? `/account/orders/${o.id}` : "/driver", "order.cancelled")),
   ]);
   // Goods already bought are a real cost even though the order never completes: record it, and what an external shopper is owed.
   if (o.receipt_pence && o.driver_id && ["purchased", "en_route"].includes(o.status)) {
@@ -445,15 +470,18 @@ export async function staffCancelOrder(ctx: Ctx, input: { order_id: string; reas
 export async function staffRefundOrder(ctx: Ctx, input: { order_id: string; amount_pence: number; reason: string; idem_key: string }) {
   const o = await getRow(ctx, input.order_id);
   if (!o) throw notFound();
-  if (o.status === "cancelled") throw conflict("Cancelled orders are refunded in full automatically.");
-  if (input.amount_pence > netPaid(o) || input.amount_pence > o.total_pence) throw bad("The refund exceeds what the customer has paid.", { amount_gbp: "Too high." });
+  // A repeated request (double-click, retry) reports the original outcome before anything else is checked.
   const prior = await one(ctx.db, "SELECT 1 FROM audit_log WHERE action = 'order.refund' AND entity_id = ? AND meta LIKE ? ESCAPE '\\'", o.id, like(`"idem":"${input.idem_key}"`));
   if (prior) return { duplicate: true };
+  // A cancelled order is refunded in full automatically; staff only step in when that refund did not go through.
+  const cancelled = o.status === "cancelled";
+  if (cancelled && netPaid(o) <= 0) throw conflict("This cancelled order has already been refunded in full.");
+  if (input.amount_pence > netPaid(o) || (!cancelled && input.amount_pence > o.total_pence)) throw bad("The refund exceeds what the customer has paid.", { amount_gbp: "Too high." });
   // Money first: the agreed total only drops by what Stripe actually returned.
   const res = await refundEntity(ctx, "order", o.id, input.amount_pence, input.reason, `staff:${input.idem_key}`, ctx.user!.id);
   if (res.refundedPence > 0) {
     await ctx.db.batch([
-      stmt(ctx.db, "UPDATE orders SET adjust_pence = adjust_pence - ?, total_pence = total_pence - ? WHERE id = ?", res.refundedPence, res.refundedPence, o.id),
+      ...(cancelled ? [] : [stmt(ctx.db, "UPDATE orders SET adjust_pence = adjust_pence - ?, total_pence = total_pence - ? WHERE id = ?", res.refundedPence, res.refundedPence, o.id)]),
       auditStmt(ctx, "order.refund", "order", o.id, input.reason, { amount: res.refundedPence, idem: input.idem_key }),
     ]);
   }
@@ -461,7 +489,7 @@ export async function staffRefundOrder(ctx: Ctx, input: { order_id: string; amou
     await auditStmt(ctx, "order.refund_failed", "order", o.id, input.reason, { requested: input.amount_pence, refunded: res.refundedPence }).run();
     throw new AppError(502, "Stripe did not complete the refund. It has been logged as an exception — check the transactions page before retrying.");
   }
-  await notifyStmt(ctx, o.customer_id, "Refund issued", `A refund was issued for order ${o.ref}.`, `/account/orders/${o.id}`).run();
+  await notifyStmt(ctx, o.customer_id, "Refund issued", `A refund was issued for order ${o.ref}.`, `/account/orders/${o.id}`, "payment.refunded").run();
   return {};
 }
 
@@ -534,16 +562,16 @@ export async function listCustomerOrders(ctx: Ctx, input: { page?: number | null
   return { items: items.slice(0, pg.limit), page: pg.page, hasMore: items.length > pg.limit };
 }
 
-const ORDER_CARD = `o.id, o.ref, o.status, o.slot_date, o.slot_start_min, o.slot_end_min, b.name AS branch, b.postcode AS branch_postcode, o.addr_city || ', ' || o.addr_outward AS area,
+const ORDER_CARD = `o.id, o.ref, o.status, o.slot_date, o.slot_start_min, o.slot_end_min, b.name AS branch, b.postcode AS branch_postcode, o.addr_city || ', ' || o.addr_outward AS area, o.addr_outward AS outward,
   (SELECT COALESCE(SUM(i.ordered_qty), 0) FROM order_items i WHERE i.order_id = o.id) AS item_count`;
-export interface OrderCard { id: string; ref: string; status: string; slot_date: string; slot_start_min: number; slot_end_min: number; branch: string; branch_postcode: string; area: string; item_count: number }
+export interface OrderCard { id: string; ref: string; status: string; slot_date: string; slot_start_min: number; slot_end_min: number; branch: string; branch_postcode: string; area: string; outward: string; item_count: number }
 
 export async function driverWorkspace(ctx: Ctx) {
   const user = ctx.user!;
   const profile = await one<{ status: string; legal_name: string; phone: string; base_postcode: string; vehicle: string | null; areas: string; review_reason: string | null; available: number; checks_expire_at: number | null; is_staff_shopper: number }>(ctx.db, "SELECT * FROM driver_profiles WHERE user_id = ?", user.id);
   if (!profile) return { profile: null };
   const documents = await all<{ id: string; kind: string; status: string; expires_at: number | null; note: string | null; created_at: number; upload_key: string; filename: string | null }>(
-    ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = 'driver' ORDER BY d.created_at DESC", user.id);
+    ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = 'driver' AND d.removed_at IS NULL ORDER BY d.created_at DESC LIMIT 100", user.id);
   const base = { profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, documents, now: ctx.now };
   const eligible = Boolean(await eligibleDriver(ctx, user.id));
   if (eligible) await expireStaleOrders(ctx);
@@ -555,11 +583,12 @@ export async function driverWorkspace(ctx: Ctx) {
       ? all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM order_offers oo JOIN orders o ON o.id = oo.order_id JOIN branches b ON b.id = o.branch_id WHERE oo.driver_id = ? AND oo.status = 'offered' AND o.status = 'placed' AND o.driver_id IS NULL ORDER BY o.slot_date, o.slot_start_min`, user.id)
       : [],
     eligible && profile.available
-      ? all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.status = 'placed' AND o.driver_id IS NULL AND NOT EXISTS (SELECT 1 FROM order_offers oo WHERE oo.order_id = o.id AND oo.driver_id = ? AND oo.status IN ('offered','declined')) ORDER BY o.slot_date, o.slot_start_min LIMIT 50`, user.id)
+      ? all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.status = 'placed' AND o.driver_id IS NULL AND NOT EXISTS (SELECT 1 FROM order_offers oo WHERE oo.order_id = o.id AND oo.driver_id = ? AND oo.status IN ('offered','declined')) ORDER BY o.slot_date, o.slot_start_min LIMIT 300`, user.id)
+        .then((open) => open.filter((o) => inDriverAreas(profile.areas, o.outward)).slice(0, 50))
       : [],
     all<OrderCard>(ctx.db, `SELECT ${ORDER_CARD} FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.driver_id = ? AND o.status IN ('assigned','shopping','awaiting_substitution','purchased','en_route') ORDER BY o.slot_date, o.slot_start_min`, user.id),
     all<OrderCard & { delivered_at: number | null; receipt_pence: number | null }>(ctx.db, `SELECT ${ORDER_CARD}, o.delivered_at, o.receipt_pence FROM orders o JOIN branches b ON b.id = o.branch_id WHERE o.driver_id = ? AND o.status IN ('delivered','cancelled') ORDER BY o.created_at DESC LIMIT 100`, user.id),
-    all<{ id: string; type: string; amount_pence: number; status: string; settlement_ref: string | null; settled_at: number | null; created_at: number; ref: string }>(ctx.db, "SELECT e.id, e.type, e.amount_pence, e.status, e.settlement_ref, e.settled_at, e.created_at, o.ref FROM driver_earnings e JOIN orders o ON o.id = e.order_id WHERE e.driver_id = ? ORDER BY e.created_at DESC LIMIT 200", user.id),
+    all<{ id: string; order_id: string; type: string; amount_pence: number; status: string; settlement_ref: string | null; settled_at: number | null; created_at: number; ref: string }>(ctx.db, "SELECT e.id, e.order_id, e.type, e.amount_pence, e.status, e.settlement_ref, e.settled_at, e.created_at, o.ref FROM driver_earnings e JOIN orders o ON o.id = e.order_id WHERE e.driver_id = ? ORDER BY e.created_at DESC LIMIT 200", user.id),
   ]);
   return { ...base, eligible, offers, queue, active, history, earnings, feeConfigured: settings.driver_fee_pence != null, settlementEnabled: settings.driver_settlement_enabled };
 }
@@ -593,7 +622,7 @@ export async function eligibleDrivers(ctx: Ctx) {
   return all<{ user_id: string; legal_name: string; available: number; is_staff_shopper: number; active_orders: number }>(
     ctx.db,
     `SELECT d.user_id, d.legal_name, d.available, d.is_staff_shopper, (SELECT COUNT(*) FROM orders o WHERE o.driver_id = d.user_id AND o.status IN ('assigned','shopping','awaiting_substitution','purchased','en_route')) AS active_orders
-     FROM driver_profiles d JOIN users u ON u.id = d.user_id WHERE d.status = 'approved' AND u.status = 'active' AND (d.checks_expire_at IS NULL OR d.checks_expire_at > ?) ORDER BY d.is_staff_shopper DESC, d.legal_name`,
+     FROM driver_profiles d JOIN users u ON u.id = d.user_id WHERE ${DRIVER_ELIGIBLE} ORDER BY d.is_staff_shopper DESC, d.legal_name LIMIT 200`,
     ctx.now);
 }
 

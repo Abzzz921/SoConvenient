@@ -24,7 +24,7 @@ export default function Setup() {
   }
   return (
     <AuthCard title="Set up the administrator account" sub={<>This one-time link creates an administrator for <b>{email}</b>.</>}>
-      <ActionForm action="auth.bootstrap" extra={{ token }} submit="Create administrator" submitClass="btn btn-l btn-block" onDone={() => window.location.assign("/admin")}>
+      <ActionForm action="auth.bootstrap" extra={{ token }} submit="Create administrator" submitClass="btn btn-block" onDone={() => window.location.assign("/admin")}>
         <Field name="name" label="Your full name" required maxLength={100} autoComplete="name" autoFocus />
         <Field name="password" label="Password" type="password" required minLength={10} autoComplete="new-password" hint={PASSWORD_HINT} />
       </ActionForm>

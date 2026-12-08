@@ -45,7 +45,7 @@ export default function AdminUser() {
   const isStaff = d.roles.length > 0;
   return (
     <div className="stack stack-l">
-      <PageHead back="/admin/users" backLabel="All users" eyebrow="User" title={u.name} actions={<StatusBadge status={u.status} />} />
+      <PageHead back="/admin/users" backLabel="All users" title={u.name} actions={<StatusBadge status={u.status} />} />
       <div className="split">
         <div className="stack stack-l">
           <Panel title="Account">
@@ -60,14 +60,11 @@ export default function AdminUser() {
             </dl>
           </Panel>
 
-          <section className="stack" aria-label="Customer activity">
-            <h2 className="eyebrow">As a customer</h2>
-            <div className="grid cols-3">
-              <Stat value={d.stats.bookings} label="Service bookings" />
-              <Stat value={d.stats.orders} label="Shopping orders" />
-              <Stat value={d.stats.cases} label="Support cases" />
-            </div>
-          </section>
+          <div className="stats" role="group" aria-label="Customer activity">
+            <Stat value={d.stats.bookings} label="Service bookings" />
+            <Stat value={d.stats.orders} label="Shopping orders" />
+            <Stat value={d.stats.cases} label="Support cases" />
+          </div>
 
           <Panel title="Marketplace profiles">
             {!d.provider && !d.driver ? <p className="muted small">This account has not applied to be a provider or a shopper/driver.</p> : (
@@ -103,7 +100,7 @@ export default function AdminUser() {
         <aside className="stack">
           <Panel title="Account status">
             <div className="stack">
-              <p className="small soft">
+              <p className="small muted">
                 {suspended
                   ? "This account is suspended and can't sign in."
                   : "Suspending signs the person out everywhere and takes any provider or shopper profile offline."}
@@ -121,7 +118,7 @@ export default function AdminUser() {
           <Panel title="Staff roles">
             {!d.canStaff ? (
               isStaff
-                ? <div className="row row-s">{d.roles.map((r) => <Badge key={r} tone="ink" dot={false}>{label(r)}</Badge>)}</div>
+                ? <p className="strong">{d.roles.map((r) => label(r)).join(", ")}</p>
                 : <p className="small muted">No staff roles.</p>
             ) : (
               <div className="stack">
@@ -153,7 +150,7 @@ export default function AdminUser() {
           {d.canStaff && isStaff && (
             <Panel title="Staff shopper">
               <div className="stack">
-                <p className="small soft">Lets this staff member shop and deliver orders, buying with company funds. It creates an approved shopper profile without the public application.</p>
+                <p className="small muted">Lets this staff member shop and deliver orders, buying with company funds. It creates an approved shopper profile without the public application.</p>
                 {d.driver?.is_staff_shopper === 1 && <Notice tone="ok">Provisioned as a staff shopper.</Notice>}
                 {suspended ? <p className="small muted">Reactivate the account before provisioning it.</p> : (
                   <DialogButton label={d.driver?.is_staff_shopper === 1 ? "Update shopper details" : "Provision as staff shopper"} title="Staff shopper">

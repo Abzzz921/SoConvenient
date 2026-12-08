@@ -2,7 +2,7 @@ import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { listApplications } from "~/.server/admin";
 import { pageParam, param, q, staffCtx } from "~/.server/load";
 import { pageTitle } from "~/components/shell";
-import { Badge, Empty, FilterTabs, PageHead, Pager, SearchForm, StatusBadge } from "~/components/ui";
+import { Empty, FilterTabs, PageHead, Pager, SearchForm, StatusBadge } from "~/components/ui";
 import { fmtShort } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -29,7 +29,7 @@ export default function AdminApplications() {
   const kindHref = (kind: string) => `?kind=${kind}${d.status ? `&status=${encodeURIComponent(d.status)}` : ""}`;
   return (
     <div className="stack stack-l">
-      <PageHead title="Applications" sub="Review people applying to work through SoConvenient. Pending applications are listed first." />
+      <PageHead title="Applications" sub="Pending applications are listed first." />
       <nav className="tabs" aria-label="Application type">
         {KINDS.map((k) => <Link key={k.value} className="tab" to={kindHref(k.value)} aria-current={d.kind === k.value ? "page" : undefined} preventScrollReset>{k.label}</Link>)}
       </nav>
@@ -45,10 +45,8 @@ export default function AdminApplications() {
       </div>
       {d.items.length === 0 ? (
         d.filtered
-          ? <Empty icon="search" title="No applications match">Try a different status or search term.</Empty>
-          : <Empty icon="shield" title={provider ? "No provider applications yet" : "No shopper or driver applications yet"}>
-              {provider ? "Applications appear here when someone applies to offer services." : "Applications appear here when someone applies to shop and deliver."}
-            </Empty>
+          ? <Empty title="No applications match" />
+          : <Empty title={provider ? "No provider applications yet" : "No shopper or driver applications yet"} />
       ) : (
         <div className="panel">
           <div className="table-wrap">
@@ -62,14 +60,14 @@ export default function AdminApplications() {
               <tbody>
                 {d.items.map((a) => (
                   <tr key={a.user_id}>
-                    <td><Link to={`/admin/applications/${d.kind}/${a.user_id}`}>{a.name}</Link></td>
-                    <td className="soft" style={{ overflowWrap: "anywhere" }}>{a.email}</td>
-                    <td><StatusBadge status={a.status} /></td>
+                    <td className="nowrap"><Link to={`/admin/applications/${d.kind}/${a.user_id}`}>{a.name}</Link></td>
+                    <td className="soft nowrap">{a.email}</td>
+                    <td className="nowrap"><StatusBadge status={a.status} /></td>
                     <td className="nowrap muted">{fmtShort(a.submitted_at)}</td>
-                    <td className="right num">{a.docs_pending > 0 ? <Badge tone="yellow" dot={false}>{a.docs_pending}</Badge> : <span className="muted">0</span>}</td>
+                    <td className="right num">{a.docs_pending > 0 ? <span className="strong">{a.docs_pending}</span> : <span className="muted">0</span>}</td>
                     {provider
-                      ? <td className="right num">{Number(a.extra) > 0 ? <Badge tone="yellow" dot={false}>{Number(a.extra)}</Badge> : <span className="muted">0</span>}</td>
-                      : <td>{Number(a.extra) === 1 ? <Badge tone="ink" dot={false}>Staff shopper</Badge> : <span className="muted">Applicant</span>}</td>}
+                      ? <td className="right num">{Number(a.extra) > 0 ? <span className="strong">{Number(a.extra)}</span> : <span className="muted">0</span>}</td>
+                      : <td className="nowrap">{Number(a.extra) === 1 ? "Staff shopper" : <span className="muted">Applicant</span>}</td>}
                   </tr>
                 ))}
               </tbody>

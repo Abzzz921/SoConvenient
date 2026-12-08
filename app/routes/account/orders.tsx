@@ -17,8 +17,8 @@ export default function Orders() {
   const { items, page, hasMore } = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Orders" actions={<Link className="btn btn-tangerine" to="/shop">Shop</Link>} />
-      {items.length === 0 ? <Empty icon="bag" title="No orders yet" action={<Link className="btn btn-secondary" to="/shop">Browse stores</Link>}>Shopping orders appear here with their live status.</Empty> : (
+      <PageHead title="Orders" actions={<Link className="btn" to="/shop">Shop</Link>} />
+      {items.length === 0 ? <Empty title="No orders yet">Shopping orders appear here with their status.</Empty> : (
         <div className="panel"><div className="rows">
           {items.map((o) => (
             <Link key={o.id} className="rowlink" to={`/account/orders/${o.id}`}>

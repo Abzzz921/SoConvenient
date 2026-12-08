@@ -4,7 +4,7 @@ import { listProviderJobs, providerEarnings } from "~/.server/bookings";
 import { q, userCtx } from "~/.server/load";
 import { getProviderWorkspace, listCategories, listOwnListings } from "~/.server/providers";
 import { stripeConfigured } from "~/.server/settings";
-import { Icon, type IconName } from "~/components/icons";
+import { Icon } from "~/components/icons";
 import { pageTitle, useRoot } from "~/components/shell";
 import { ActionButton, ActionForm, Badge, Check, Choice, Field, FieldError, Notice, PageHead, Panel, Stat, StatusBadge, TextareaField, useLiveRefresh } from "~/components/ui";
 import { fmtDate, fmtDateTime, gbp } from "~/shared/format";
@@ -80,9 +80,9 @@ function Apply({ d }: { d: Extract<Data, { state: "apply" }> }) {
   const [type, setType] = useState<"individual" | "company">(prev?.type ?? "individual");
   const chosen = new Set(prev?.category_ids ?? []);
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead eyebrow="Provider portal" title={prev ? "Apply again" : "Offer your services"}
-        sub="Applying and listing are free. You set your own prices; SoConvenient keeps a flat 10% commission from what customers pay for your work." />
+    <div className="stack stack-l">
+      <PageHead title={prev ? "Apply again" : "Offer your services"}
+        sub="Applying and listing are free. You set your own prices; SoConvenient keeps a flat 10% commission from what customers pay." />
       {prev && (
         <Notice tone="error">
           <b>Your last application wasn't approved.</b>
@@ -90,7 +90,7 @@ function Apply({ d }: { d: Extract<Data, { state: "apply" }> }) {
         </Notice>
       )}
       <Panel title="Your application">
-        <ActionForm action="provider.apply" submit={prev ? "Apply again" : "Submit application"} submitClass="btn btn-cobalt" success="Application submitted." disabled={d.categories.length === 0}>
+        <ActionForm action="provider.apply" submit={prev ? "Apply again" : "Submit application"} success="Application submitted." disabled={d.categories.length === 0}>
           <fieldset>
             <legend>Who is applying?</legend>
             <div className="choices">
@@ -130,14 +130,9 @@ function Apply({ d }: { d: Extract<Data, { state: "apply" }> }) {
             )}
             <FieldError name="category_ids" />
           </fieldset>
-          <p className="small muted">Each category is reviewed separately. After you apply you can upload supporting documents such as ID, insurance and qualifications.</p>
+          <p className="small muted">Staff review your application and each category separately before anything goes live. After you apply you can upload supporting documents such as ID, insurance and qualifications.</p>
         </ActionForm>
       </Panel>
-      <ol className="steps-3">
-        <li className="step"><h4>Apply</h4><p className="small soft">Tell us who you are, where you work and what you offer, then add your documents.</p></li>
-        <li className="step"><h4>Review</h4><p className="small soft">SoConvenient staff review your application and each category before anything goes live.</p></li>
-        <li className="step"><h4>Start working</h4><p className="small soft">Once approved you can publish listings, set your hours and receive job offers.</p></li>
-      </ol>
     </div>
   );
 }
@@ -145,17 +140,17 @@ function Apply({ d }: { d: Extract<Data, { state: "apply" }> }) {
 function ApplicationStatus({ d }: { d: Extract<Data, { state: "status" }> }) {
   const suspended = d.status === "suspended";
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead eyebrow="Provider portal" title={suspended ? "Account suspended" : "Application under review"}
+    <div className="stack stack-l">
+      <PageHead title={suspended ? "Account suspended" : "Application under review"}
         actions={<StatusBadge status={d.status} labels={{ pending: "Awaiting review" }} />}
-        sub={suspended ? undefined : `Submitted ${fmtDate(d.submitted_at)}. You can't publish listings or receive jobs until SoConvenient approves your application.`} />
+        sub={suspended ? undefined : `Submitted ${fmtDate(d.submitted_at)}. You can't publish listings or receive jobs until it's approved.`} />
       {suspended ? (
         <Notice tone="error">
           <b>SoConvenient has suspended your provider account.</b>
           {d.reason ? <> Reason given: {d.reason}</> : null} Your listings are hidden from customers and you won't be offered new jobs. <Link className="link" to="/support">Contact support</Link> if you'd like this looked at again.
         </Notice>
       ) : (
-        <Notice tone="info" icon="file">
+        <Notice tone="info">
           {d.documents === 0
             ? <>You haven't added any documents yet. Reviewers usually need ID and any insurance, licence or qualification evidence for the categories you chose. </>
             : <>{d.documents} document{d.documents === 1 ? "" : "s"} added. </>}
@@ -178,7 +173,7 @@ function ApplicationStatus({ d }: { d: Extract<Data, { state: "status" }> }) {
           {d.categories.length === 0 ? <div className="panel-body"><p className="muted small">No categories requested.</p></div> : (
             <ul className="rows">
               {d.categories.map((c) => (
-                <li key={c.id} className="row between" style={{ padding: "14px 20px" }}>
+                <li key={c.id} className="row between" style={{ padding: "13px 18px" }}>
                   <div className="stack stack-s grow">
                     <span className="strong">{c.name}</span>
                     {c.regulated && <span className="small muted">Regulated{c.required_checks ? ` — checks required: ${c.required_checks}` : ""}</span>}
@@ -190,13 +185,13 @@ function ApplicationStatus({ d }: { d: Extract<Data, { state: "status" }> }) {
           )}
         </Panel>
       </div>
-      {!suspended && <p className="small muted">We'll send you a notification when there's a decision. You can still edit your public profile and add documents while you wait.</p>}
+      {!suspended && <p className="small muted">You'll get a notification when there's a decision. You can edit your profile and add documents in the meantime.</p>}
     </div>
   );
 }
 
 // Dashboard --------------------------------------------------------------------------------------------
-interface Todo { to: string; icon: IconName; title: string; sub: string }
+interface Todo { to: string; title: string; sub: string }
 
 function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
   useLiveRefresh(20_000);
@@ -204,34 +199,34 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
   const { online } = d.profile;
 
   const todo: Todo[] = [];
-  if (d.quotesNeeded > 0) todo.push({ to: "/provider/jobs", icon: "pen", title: `${d.quotesNeeded} customer${d.quotesNeeded === 1 ? " is" : "s are"} waiting for a quote`, sub: "Send your price so they can accept or decline." });
-  if (d.categories.approved === 0) todo.push({ to: "/provider/profile", icon: "shield", title: "No approved service category", sub: d.categories.pending > 0 ? "Your category requests are still being reviewed. You can't publish listings until one is approved." : "Request a category on your profile to start listing." });
-  if (d.categories.expired > 0) todo.push({ to: "/provider/profile", icon: "alert", title: `${d.categories.expired} category approval${d.categories.expired === 1 ? " has" : "s have"} expired`, sub: "Listings in those categories are hidden until current evidence is reviewed." });
-  if (d.documentsRejected > 0) todo.push({ to: "/provider/profile#documents", icon: "file", title: `${d.documentsRejected} document${d.documentsRejected === 1 ? " wasn't" : "s weren't"} accepted`, sub: "Read the reviewer's note and upload a replacement." });
-  if (d.listings.suspended > 0) todo.push({ to: "/provider/listings", icon: "alert", title: `${d.listings.suspended} listing${d.listings.suspended === 1 ? " is" : "s are"} suspended`, sub: "Suspended by SoConvenient — see the note on the listing." });
-  if (d.listings.hidden > 0) todo.push({ to: "/provider/listings", icon: "eye", title: `${d.listings.hidden} published listing${d.listings.hidden === 1 ? " is" : "s are"} hidden`, sub: "The category approval is missing or has expired." });
-  if (d.listings.published === 0 && d.categories.approved > 0) todo.push({ to: "/provider/listings", icon: "list", title: d.listings.total === 0 ? "Create your first listing" : "Publish a listing", sub: "Customers can only find and book published listings." });
-  if (d.workingHours === 0) todo.push({ to: "/provider/availability", icon: "clock", title: "Set your working hours", sub: "Scheduled bookings are only matched to you inside your working hours." });
-  if (!d.stripe.configured) todo.push({ to: "/provider/earnings", icon: "wallet", title: "Payouts aren't available yet", sub: "SoConvenient hasn't connected its payment account, so Stripe onboarding can't start." });
-  else if (!d.stripe.transfers) todo.push({ to: "/provider/earnings", icon: "wallet", title: d.stripe.started ? "Finish Stripe onboarding" : "Set up payouts", sub: "Your share can't be paid out until your Stripe account can receive transfers." });
+  if (d.quotesNeeded > 0) todo.push({ to: "/provider/jobs", title: `${d.quotesNeeded} customer${d.quotesNeeded === 1 ? " is" : "s are"} waiting for a quote`, sub: "Send your price so they can accept or decline." });
+  if (d.categories.approved === 0) todo.push({ to: "/provider/profile", title: "No approved service category", sub: d.categories.pending > 0 ? "Your category requests are still being reviewed. You can't publish listings until one is approved." : "Request a category on your profile to start listing." });
+  if (d.categories.expired > 0) todo.push({ to: "/provider/profile", title: `${d.categories.expired} category approval${d.categories.expired === 1 ? " has" : "s have"} expired`, sub: "Listings in those categories are hidden until current evidence is reviewed." });
+  if (d.documentsRejected > 0) todo.push({ to: "/provider/profile#documents", title: `${d.documentsRejected} document${d.documentsRejected === 1 ? " wasn't" : "s weren't"} accepted`, sub: "Read the reviewer's note and upload a replacement." });
+  if (d.listings.suspended > 0) todo.push({ to: "/provider/listings", title: `${d.listings.suspended} listing${d.listings.suspended === 1 ? " is" : "s are"} suspended`, sub: "Suspended by SoConvenient — see the note on the listing." });
+  if (d.listings.hidden > 0) todo.push({ to: "/provider/listings", title: `${d.listings.hidden} published listing${d.listings.hidden === 1 ? " is" : "s are"} hidden`, sub: "The category approval is missing or has expired." });
+  if (d.listings.published === 0 && d.categories.approved > 0) todo.push({ to: "/provider/listings", title: d.listings.total === 0 ? "Create your first listing" : "Publish a listing", sub: "Customers can only find and book published listings." });
+  if (d.workingHours === 0) todo.push({ to: "/provider/availability", title: "Set your working hours", sub: "Scheduled bookings are only matched to you inside your working hours." });
+  if (!d.stripe.configured) todo.push({ to: "/provider/earnings", title: "Payouts aren't available yet", sub: "SoConvenient hasn't connected its payment account, so Stripe onboarding can't start." });
+  else if (!d.stripe.transfers) todo.push({ to: "/provider/earnings", title: d.stripe.started ? "Finish Stripe onboarding" : "Set up payouts", sub: "Your share can't be paid out until your Stripe account can receive transfers." });
 
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead eyebrow="Provider portal" title={d.profile.display_name}
+    <div className="stack stack-l">
+      <PageHead title={d.profile.display_name}
         actions={<>
           <Badge tone={online ? "green" : "plain"}>{online ? "Online" : "Offline"}</Badge>
-          <ActionButton action="provider.flags" body={{ online: !online }} className={online ? "btn btn-secondary btn-s" : "btn btn-cobalt btn-s"} success={online ? "You're now offline." : "You're now online."}>
+          <ActionButton action="provider.flags" body={{ online: !online }} className={online ? "btn btn-secondary btn-s" : "btn btn-s"} success={online ? "You're now offline." : "You're now online."}>
             <Icon name="power" size={16} />{online ? "Go offline" : "Go online"}
           </ActionButton>
         </>} />
       {!servicesOpen && <Notice tone="warn">Service bookings aren't open on SoConvenient yet, so customers can't book or pay. You can get your listings, hours and payouts ready in the meantime.</Notice>}
-      {!online && <Notice icon="power">You're offline, so ASAP and urgent requests aren't offered to you. Scheduled bookings still use your working hours.</Notice>}
+      {!online && <Notice>You're offline, so ASAP and urgent requests aren't offered to you. Scheduled bookings still use your working hours.</Notice>}
 
-      <div className="grid cols-4">
-        <Stat value={d.offers.length} label="Job offers waiting" to="/provider/jobs" alert={d.offers.length > 0} />
+      <div className="stats">
+        <Stat value={d.offers.length} label="Offers waiting" to="/provider/jobs" alert={d.offers.length > 0} />
         <Stat value={d.activeCount} label="Active jobs" to="/provider/jobs" />
-        <Stat value={gbp(d.totals.entitlement + d.totals.tips)} label="Your share of paid bookings" to="/provider/earnings" />
-        <Stat value={gbp(d.totals.transferred)} label="Paid out to your Stripe account" to="/provider/earnings" />
+        <Stat value={gbp(d.totals.awaiting)} label="Not yet paid out" to="/provider/earnings" />
+        <Stat value={gbp(d.totals.transferred)} label="Paid out" to="/provider/earnings" />
       </div>
 
       {d.offers.length > 0 && (
@@ -256,7 +251,6 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
           <div className="rows">
             {todo.map((t) => (
               <Link key={t.title} className="rowlink" to={t.to}>
-                <Icon name={t.icon} />
                 <div className="stack stack-s grow"><span className="strong">{t.title}</span><span className="small muted">{t.sub}</span></div>
                 <Icon name="chevron-right" size={18} className="chev" />
               </Link>
@@ -266,7 +260,7 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
       )}
 
       <Panel title="Next jobs" flush actions={<Link className="btn btn-ghost btn-s" to="/provider/jobs">All jobs</Link>}>
-        {d.active.length === 0 ? <div className="panel-body"><p className="muted small">No active jobs. Accepted and scheduled work appears here.</p></div> : (
+        {d.active.length === 0 ? <div className="panel-body"><p className="muted small">No active jobs.</p></div> : (
           <div className="rows">
             {d.active.map((j) => (
               <Link key={j.id} className="rowlink" to={`/provider/jobs/${j.id}`}>

@@ -3,7 +3,7 @@ import { getRequest } from "~/.server/comms";
 import { can } from "~/.server/core";
 import { q, staffCtx } from "~/.server/load";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, Badge, FileLinks, Notice, PageHead, Panel, StatusBadge, Thread, useLiveRefresh, type AskField } from "~/components/ui";
+import { ActionButton, FileLinks, PageHead, Panel, StatusBadge, Thread, useLiveRefresh, type AskField } from "~/components/ui";
 import { fmtDateTime } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -25,8 +25,8 @@ export default function AdminRequest() {
   useLiveRefresh(20_000);
   const decide = (status: string) => ({ id: r.id, status });
   return (
-    <div className="stack stack-l theme-request">
-      <PageHead back="/admin/requests" backLabel="All requests" eyebrow={`Request ${r.ref}`} title={r.title} actions={<StatusBadge status={r.status} labels={STATUS} />} />
+    <div className="stack stack-l">
+      <PageHead back="/admin/requests" backLabel="All requests" sub={`Request ${r.ref}`} title={r.title} actions={<StatusBadge status={r.status} labels={STATUS} />} />
       <div className="split">
         <div className="stack stack-l">
           <Panel title="What the customer asked for">
@@ -51,11 +51,11 @@ export default function AdminRequest() {
             <div className="stack">
               {r.decision_note ? (
                 <div className="stack stack-s">
-                  <div className="row row-s"><span className="label">Latest reply to the customer</span><Badge dot={false}>{STATUS[r.status] ?? r.status}</Badge></div>
+                  <span className="label">Latest reply to the customer</span>
                   <p className="soft" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{r.decision_note}</p>
                 </div>
               ) : <p className="muted small">No decision has been recorded yet.</p>}
-              <Notice>A decision is a reply to the customer. It is posted in the conversation and sent as a notification, and it doesn't create a booking, an order or a payment.</Notice>
+              <p className="small muted">A decision is a reply to the customer. It is posted in the conversation and sent as a notification; it doesn't create a booking, an order or a payment.</p>
               <div className="row">
                 <ActionButton action="request.decide" body={decide("approved")} className="btn" title="Approve for follow-up" success="Request approved"
                   ask={note("Message to the customer", "Explain what happens next, for example the listing, product or one-off arrangement you will set up.")}>Approve for follow-up</ActionButton>

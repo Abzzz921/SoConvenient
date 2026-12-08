@@ -20,7 +20,7 @@ export default function Forgot() {
     <AuthCard title="Reset your password" sub="Enter your email and we'll send a link to choose a new password." footer={<Link className="link" to="/signin">Back to sign in</Link>}>
       {!available ? <Notice tone="warn">Password recovery by email isn't available yet. Please <Link className="link" to="/support">contact support</Link> and we'll help you get back in.</Notice>
         : sent ? <Notice tone="ok">If that email belongs to an account, a reset link is on its way. It expires in 30 minutes.</Notice>
-        : <ActionForm action="auth.forgot" submit="Send reset link" submitClass="btn btn-l btn-block" onDone={() => setSent(true)}><Field name="email" label="Email" type="email" required autoComplete="email" autoFocus /></ActionForm>}
+        : <ActionForm action="auth.forgot" submit="Send reset link" submitClass="btn btn-block" onDone={() => setSent(true)}><Field name="email" label="Email" type="email" required autoComplete="email" autoFocus /></ActionForm>}
     </AuthCard>
   );
 }

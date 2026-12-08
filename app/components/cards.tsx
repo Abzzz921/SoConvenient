@@ -1,7 +1,8 @@
 // Listing and product cards used across browse, search and profile pages.
+import type { ReactNode } from "react";
 import { Link } from "react-router";
 import type { PublicListing } from "~/.server/providers";
-import { fileUrl, gbp } from "~/shared/format";
+import { fileUrl, fmtDate, gbp } from "~/shared/format";
 import { Icon, Stars } from "./icons";
 import { Badge } from "./ui";
 
@@ -22,24 +23,44 @@ export function RatingLine({ rating, count }: { rating: number | null; count: nu
 }
 
 export function ListingCard({ l }: { l: ListingCardData }) {
+  const notes = [
+    l.urgent_available === 1 ? "Takes urgent jobs" : null,
+    l.miles != null ? `${l.miles < 1 ? "Under a mile" : `${l.miles.toFixed(l.miles < 10 ? 1 : 0)} miles`} away in a straight line` : null,
+  ].filter(Boolean);
   return (
-    <Link className="lcard" to={`/listing/${l.id}`}>
-      {l.image_key && <div className="thumb" style={{ aspectRatio: "16 / 10", width: "100%" }}><img src={fileUrl(l.image_key)} alt="" loading="lazy" /></div>}
-      <div className="row nowrap-row">
-        <Avatar name={l.display_name} image={l.avatar_key} />
-        <div className="grow"><div className="strong" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.display_name}</div><RatingLine rating={l.rating} count={l.review_count} /></div>
-      </div>
+    <Link className="lrow" to={`/listing/${l.id}`}>
+      <div className="thumb lrow-img">{l.image_key ? <img src={fileUrl(l.image_key)} alt="" loading="lazy" /> : <Avatar name={l.display_name} image={l.avatar_key} />}</div>
       <div className="stack stack-s grow">
-        <h3 style={{ fontSize: "1.08rem" }}>{l.title}</h3>
-        <span className="small muted">{l.parent_name ? `${l.parent_name} · ` : ""}{l.category_name}</span>
+        <div>
+          <h3>{l.title}</h3>
+          <span className="small muted">{l.parent_name ? `${l.parent_name} · ` : ""}{l.category_name}</span>
+        </div>
+        <div className="row row-s small">
+          <span className="strong">{l.display_name}</span>
+          <RatingLine rating={l.rating} count={l.review_count} />
+        </div>
+        {(l.online === 1 || notes.length > 0) && (
+          <div className="row row-s small muted">
+            {l.online === 1 && <Badge tone="green">Online now</Badge>}
+            {notes.length > 0 && <span>{notes.join(" · ")}</span>}
+          </div>
+        )}
       </div>
-      <div className="row row-s">
-        {l.online === 1 && <Badge tone="green">Online now</Badge>}
-        {l.urgent_available === 1 && <Badge tone="orange">Urgent jobs</Badge>}
-        {l.miles != null && <span className="small muted">{l.miles < 1 ? "Under a mile" : `${l.miles.toFixed(l.miles < 10 ? 1 : 0)} miles`} away in a straight line</span>}
-      </div>
-      <div className="row between"><span className="price">{priceLabel(l)}</span><span className="small muted">{l.pricing_type === "fixed" ? "Fixed price" : l.pricing_type === "hourly" ? "Hourly rate" : "Priced per job"}</span></div>
+      <div className="lrow-price"><span className="price">{priceLabel(l)}</span>{l.pricing_type === "fixed" && l.price_pence != null && <span className="small muted">Fixed price</span>}</div>
     </Link>
+  );
+}
+
+export interface ReviewData { rating: number; author: string; created_at: number; body: string | null; listing_title?: string | null }
+/** One published review as a plain row; put a list of them inside `<ul className="rows">`. */
+export function ReviewRow({ r, children }: { r: ReviewData; children?: ReactNode }) {
+  return (
+    <li className="stack stack-s" style={{ padding: "14px 0" }}>
+      <div className="row between"><span className="row row-s"><Stars value={r.rating} /><b>{r.author}</b></span><span className="small muted">{fmtDate(r.created_at)}</span></div>
+      {r.listing_title && <span className="small muted">{r.listing_title}</span>}
+      {r.body && <p className="soft" style={{ whiteSpace: "pre-wrap", maxWidth: "68ch" }}>{r.body}</p>}
+      {children}
+    </li>
   );
 }
 
@@ -47,9 +68,9 @@ export interface ProductTileData { slug: string; name: string; brand: string | n
 export function ProductTile({ p, branchSlug }: { p: ProductTileData; branchSlug: string }) {
   return (
     <Link className="pcard" to={`/shop/${branchSlug}/${p.slug}`}>
-      <div className="pimg">{p.image_key ? <img src={fileUrl(p.image_key)} alt="" loading="lazy" /> : <Icon name="bag" size={44} strokeWidth={1.2} />}</div>
+      <div className="pimg">{p.image_key ? <img src={fileUrl(p.image_key)} alt="" loading="lazy" /> : <Icon name="bag" size={40} strokeWidth={1.2} />}</div>
       <div>
-        {p.brand && <div className="tiny muted" style={{ textTransform: "uppercase", letterSpacing: "0.06em" }}>{p.brand}</div>}
+        {p.brand && <div className="tiny muted">{p.brand}</div>}
         <div className="pname">{p.name}</div>
         {p.branch_name && <div className="small muted">{p.branch_name}</div>}
       </div>

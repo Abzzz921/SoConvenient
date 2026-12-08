@@ -17,7 +17,7 @@ export async function loader(args: LoaderFunctionArgs) {
   if (!ws) throw redirect("/provider");
   const p = ws.profile as unknown as ProviderProfile;
   return {
-    totals: earnings.totals, items: earnings.items, tipsEnabled: settings.tips_enabled,
+    totals: earnings.totals, items: earnings.items, payoutHold: earnings.payoutHold, tipsEnabled: settings.tips_enabled,
     stripe: { configured: stripeConfigured(ctx.env), started: Boolean(p.stripe_account_id), details: p.stripe_details_submitted === 1, transfers: p.stripe_transfers_enabled === 1, payouts: p.stripe_payouts_enabled === 1 },
   };
 }
@@ -73,26 +73,38 @@ export default function ProviderEarnings() {
   const d = useLoaderData<typeof loader>();
   const checking = useStripeReturn();
   const t = d.totals;
-  const onHold = d.items.filter((i) => i.transfer_status === "blocked").length;
+  const held = d.items.filter((i) => i.transfer_status === "blocked");
+  const onHold = held.length;
+  // Each held booking carries the reason recorded when it was held; the general explanation is only for any that don't.
+  const reasonsShown = held.every((i) => i.hold_reason);
   return (
-    <div className="stack stack-l theme-services">
-      <PageHead title="Earnings" sub="Worked out from your real bookings, payments, refunds and transfers — nothing here is estimated." />
+    <div className="stack stack-l">
+      <PageHead title="Earnings" />
       {checking && <Notice tone="info">Checking your account with Stripe…</Notice>}
+      {d.payoutHold && (
+        <Notice tone="warn">
+          <b>SoConvenient has put your payouts on hold{d.payoutHold.since != null ? ` since ${fmtDate(d.payoutHold.since)}` : ""}.</b>
+          <div style={{ whiteSpace: "pre-wrap" }}>{d.payoutHold.reason}</div>
+        </Notice>
+      )}
       <StripePanel stripe={d.stripe} />
 
       {d.items.length === 0 ? (
-        <Empty icon="wallet" title="No earnings yet">Bookings appear here once a customer has paid. Your share is sent to your Stripe account after the work is completed and the customer confirms it.</Empty>
+        <Empty title="No earnings yet">Bookings appear here once a customer has paid. Your share is paid out after the work is completed and the customer confirms it.</Empty>
       ) : (
         <>
-          <div className="grid cols-4">
-            <Stat value={gbp(t.gross)} label="Booking value paid" />
-            <Stat value={gbp(t.commission)} label="Commission (10%)" />
+          <div className="stats">
             <Stat value={gbp(t.entitlement)} label="Your share" />
-            <Stat value={gbp(t.transferred)} label="Paid out to Stripe" />
+            <Stat value={gbp(t.transferred)} label="Paid out" />
+            <Stat value={gbp(t.awaiting)} label="Not yet paid out" alert={onHold > 0} />
           </div>
           {onHold > 0 && (
             <Notice tone="warn">
-              {onHold} payout{onHold === 1 ? " is" : "s are"} on hold. A payout is held when the agreed total hasn't been paid in full, a card dispute is open, or your Stripe account can't receive transfers yet. It's retried automatically once that's resolved.
+              {onHold} payout{onHold === 1 ? " is" : "s are"} on hold.{" "}
+              {reasonsShown
+                ? `The reason is shown on ${onHold === 1 ? "the booking" : "each booking"} below.`
+                : "A payout is held when the agreed total hasn't been paid in full, a card dispute is open, or your Stripe account can't receive transfers yet."}
+              {" "}It's retried automatically once that's resolved.
             </Notice>
           )}
           <div className="split">
@@ -111,7 +123,7 @@ export default function ProviderEarnings() {
                   {t.refunded > 0 && <div><span className="muted">Refunded to customers</span><span className="num">{gbp(t.refunded)}</span></div>}
                 </div>
                 <p className="small muted" style={{ marginTop: 14 }}>
-                  “Not yet paid out” covers paid bookings that are still in progress, waiting for the customer to confirm completion, or on hold. Cancelled bookings are refunded and count for nothing here.
+                  “Not yet paid out” covers paid bookings still in progress, waiting for the customer to confirm, or on hold. Cancelled bookings are refunded and not counted.
                 </p>
               </Panel>
             </aside>
@@ -128,7 +140,7 @@ function StripePanel({ stripe: s }: { stripe: Data["stripe"] }) {
   if (!s.configured) {
     state = <Notice tone="warn">Payouts aren't available yet. SoConvenient hasn't connected its own Stripe account, so onboarding can't start and no money can be paid out. Nothing is needed from you for now.</Notice>;
   } else if (!s.started) {
-    state = <p className="soft">Your share of each booking is paid to a Stripe account in your name. Stripe collects your identity and bank details on its own secure pages.</p>;
+    state = <p className="small soft">Your share of each booking is paid to a Stripe account in your name. Stripe collects your identity and bank details on its own pages.</p>;
   } else if (!s.details) {
     state = <Notice tone="warn">Stripe onboarding isn't finished. Until it is, your share of completed bookings can't be paid out.</Notice>;
   } else if (!s.transfers) {
@@ -153,9 +165,9 @@ function StripePanel({ stripe: s }: { stripe: Data["stripe"] }) {
         {s.configured && (
           <div className="row">
             {!(s.details && s.transfers) && (
-              <StripeLink action="stripe.onboard" className="btn btn-cobalt"><Icon name="external" size={18} />{s.started ? "Continue Stripe onboarding" : "Set up payouts with Stripe"}</StripeLink>
+              <StripeLink action="stripe.onboard" className="btn"><Icon name="external" size={18} />{s.started ? "Continue Stripe onboarding" : "Set up payouts with Stripe"}</StripeLink>
             )}
-            {s.details && <StripeLink action="stripe.dashboard" className={s.transfers ? "btn btn-cobalt" : "btn btn-secondary"}><Icon name="external" size={18} />Open Stripe dashboard</StripeLink>}
+            {s.details && <StripeLink action="stripe.dashboard" className="btn btn-secondary"><Icon name="external" size={18} />Open Stripe dashboard</StripeLink>}
             {s.started && <ActionButton action="stripe.refresh" className="btn btn-ghost" success="Status updated from Stripe."><Icon name="refresh" size={18} />Check status</ActionButton>}
           </div>
         )}
@@ -192,6 +204,7 @@ function EarningRow({ item: i }: { item: Data["items"][number] }) {
           <StatusBadge status={i.payment_status} labels={PAYMENT_STATUS} />
           <Badge tone={payout.tone}>{payout.text}</Badge>
         </div>
+        {i.hold_reason && <span className="small soft">On hold: {i.hold_reason}</span>}
         {i.transfer_error && <span className="form-error">The last transfer attempt failed: {i.transfer_error}</span>}
       </div>
       <Icon name="chevron-right" size={18} className="chev" />

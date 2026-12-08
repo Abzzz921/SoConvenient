@@ -18,9 +18,9 @@ export default function Register() {
   const { next } = useLoaderData<typeof loader>();
   const [business, setBusiness] = useState(false);
   return (
-    <AuthCard title="Create your account" sub="One account for booking services, shopping, and — if you apply — working with us."
-      footer={<>Already have an account? <Link className="link" to={`/signin?next=${encodeURIComponent(next)}`}>Sign in</Link><br />By creating an account you agree to our <Link className="link" to="/policies">policies</Link>.</>}>
-      <ActionForm action="auth.register" submit="Create account" submitClass="btn btn-l btn-block" onDone={() => window.location.assign(next)}>
+    <AuthCard title="Create an account" sub="One account for booking, shopping and applying to work with us."
+      footer={<>Already have an account? <Link className="link" to={`/signin?next=${encodeURIComponent(next)}`}>Sign in</Link></>}>
+      <ActionForm action="auth.register" submit="Create account" submitClass="btn btn-block" onDone={() => window.location.assign(next)}>
         <fieldset>
           <legend>This account is for</legend>
           <div className="choices">
@@ -33,6 +33,7 @@ export default function Register() {
         <Field name="email" label="Email" type="email" required autoComplete="email" />
         <Field name="phone" label="Mobile number (optional)" type="tel" autoComplete="tel" hint="So a provider or shopper can reach you about a job." />
         <Field name="password" label="Password" type="password" required autoComplete="new-password" minLength={10} hint={PASSWORD_HINT} />
+        <p className="small muted">By creating an account you agree to our <Link className="link" to="/policies">policies</Link>.</p>
       </ActionForm>
     </AuthCard>
   );

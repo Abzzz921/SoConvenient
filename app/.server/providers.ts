@@ -1,6 +1,7 @@
 // Provider applications, profiles, listings, availability, public discovery and match eligibility.
-import { londonParts, milesBetween, normalisePostcode, parseMinutes } from "~/shared/format";
-import { AppError, all, areaCovers, bad, forbidden, like, newId, notFound, one, page, parseJson, run, stmt, type Ctx } from "./core";
+import { londonParts, londonToMs, milesBetween, normalisePostcode, parseMinutes, weekdayOfDate } from "~/shared/format";
+import { AppError, alertStaff, all, areaCovers, auditStmt, bad, conflict, forbidden, like, newId, notFound, one, page, parseJson, run, stmt, type Ctx } from "./core";
+import { discardUpload } from "./uploads";
 
 // Postcodes -------------------------------------------------------------------
 export interface Geo { postcode: string; outward: string; lat: number | null; lng: number | null }
@@ -81,6 +82,7 @@ export async function applyProvider(ctx: Ctx, input: ProviderApplication) {
     ...ids.map((id) => stmt(ctx.db, "INSERT INTO provider_categories (provider_id, category_id) VALUES (?,?) ON CONFLICT(provider_id, category_id) DO UPDATE SET status = CASE WHEN status = 'rejected' THEN 'pending' ELSE status END", user.id, id)),
   ];
   await ctx.db.batch(stmts);
+  await alertStaff(ctx, "applications", "New provider application", input.display_name, `/admin/applications/provider/${user.id}`);
   return {};
 }
 
@@ -89,6 +91,7 @@ export async function requestCategory(ctx: Ctx, input: { category_id: string }) 
   const p = await one(ctx.db, "SELECT 1 FROM provider_profiles WHERE user_id = ?", ctx.user!.id);
   if (!p) throw bad("Submit a provider application first.");
   await run(ctx.db, "INSERT INTO provider_categories (provider_id, category_id) VALUES (?,?) ON CONFLICT(provider_id, category_id) DO UPDATE SET status = CASE WHEN status = 'rejected' THEN 'pending' ELSE status END", ctx.user!.id, input.category_id);
+  await alertStaff(ctx, "applications", "Category approval requested", null, `/admin/applications/provider/${ctx.user!.id}`);
   return {};
 }
 
@@ -102,6 +105,8 @@ export async function addDocument(ctx: Ctx, input: { context: "provider" | "driv
   if (!(input.kind in DOCUMENT_KINDS[input.context])) throw bad("Choose a document type.", { kind: "Choose a type." });
   const profile = await one(ctx.db, `SELECT 1 FROM ${input.context === "provider" ? "provider_profiles" : "driver_profiles"} WHERE user_id = ?`, user.id);
   if (!profile) throw bad("Submit your application before adding documents.");
+  const held = await one<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM documents WHERE user_id = ? AND context = ? AND removed_at IS NULL", user.id, input.context);
+  if ((held?.n ?? 0) >= MAX_DOCUMENTS) throw bad(`You can keep up to ${MAX_DOCUMENTS} documents. Remove one that is no longer needed, or contact support.`);
   let expires: number | null = null;
   if (input.expires_on) {
     expires = Date.parse(`${input.expires_on}T23:59:59Z`);
@@ -112,7 +117,39 @@ export async function addDocument(ctx: Ctx, input: { context: "provider" | "driv
   const claimed = await run(ctx.db, "UPDATE uploads SET entity_type = 'document', entity_id = ? WHERE key = ? AND user_id = ? AND purpose = 'document' AND entity_id IS NULL", id, input.upload_key, user.id);
   if (!claimed) throw bad("Upload the file again.", { upload_key: "Upload required." });
   await run(ctx.db, "INSERT INTO documents (id, user_id, context, kind, upload_key, expires_at, created_at) VALUES (?,?,?,?,?,?,?)", id, user.id, input.context, input.kind, input.upload_key, expires, ctx.now);
+  await alertStaff(ctx, "applications", "Document submitted for review", DOCUMENT_KINDS[input.context][input.kind], `/admin/applications/${input.context}/${user.id}`);
   return { id };
+}
+const MAX_DOCUMENTS = 40;
+
+/**
+ * Withdraw a document you uploaded: while the application is still pending, or once staff have rejected
+ * that document and asked for a replacement. An accepted document is the evidence behind an approval and
+ * can never be removed here. The file is deleted; the row, any reviewer's note and the audit trail stay.
+ */
+export async function removeDocument(ctx: Ctx, input: { id: string }) {
+  const user = ctx.user!;
+  const d = await one<{ id: string; context: "provider" | "driver"; kind: string; status: string; upload_key: string }>(
+    ctx.db, "SELECT id, context, kind, status, upload_key FROM documents WHERE id = ? AND user_id = ? AND removed_at IS NULL", input.id, user.id);
+  if (!d) throw notFound();
+  if (d.status === "accepted") throw conflict("An accepted document is part of your approval record and can't be removed. Contact support if it needs replacing.");
+  const profile = await one<{ status: string }>(ctx.db, `SELECT status FROM ${d.context === "provider" ? "provider_profiles" : "driver_profiles"} WHERE user_id = ?`, user.id);
+  if (!profile) throw notFound();
+  if (profile.status === "suspended" || profile.status === "rejected") throw forbidden("Documents can't be changed while this application is closed.");
+  if (profile.status !== "pending" && d.status !== "rejected") throw conflict("This document was part of an application that has already been reviewed. Add the new document and contact support if this one should be withdrawn.");
+  // Claim the removal first so a concurrent staff decision and this request can't both win.
+  const claimed = await run(ctx.db, "UPDATE documents SET removed_at = ? WHERE id = ? AND user_id = ? AND removed_at IS NULL AND status = ?", ctx.now, d.id, user.id, d.status);
+  if (!claimed) throw conflict("This document was just reviewed. Refresh to see its status.");
+  try {
+    await ctx.env.BUCKET.delete(d.upload_key);
+  } catch (e) {
+    // Nothing is reported as removed unless the file really is gone.
+    await run(ctx.db, "UPDATE documents SET removed_at = NULL WHERE id = ?", d.id);
+    console.error("document file delete failed", d.id, e instanceof Error ? e.message : e);
+    throw new AppError(502, "We couldn't delete the file just now. Please try again.");
+  }
+  await auditStmt(ctx, "document.remove", d.context, user.id, null, { document: d.id, kind: d.kind, status: d.status }).run();
+  return {};
 }
 
 export async function updateProviderProfile(ctx: Ctx, input: { display_name: string; bio: string | null; phone: string; base_postcode: string; uk_wide: boolean; areas: string | null; avatar_key: string | null }) {
@@ -132,7 +169,21 @@ export async function updateProviderProfile(ctx: Ctx, input: { display_name: str
   }
   await run(ctx.db, "UPDATE provider_profiles SET display_name=?, bio=?, phone=?, base_postcode=?, lat=?, lng=?, uk_wide=?, areas=?, avatar_key=?, updated_at=? WHERE user_id=?",
     input.display_name, input.bio, input.phone, geo.postcode, geo.lat, geo.lng, input.uk_wide ? 1 : 0, JSON.stringify(areas), avatar, ctx.now, user.id);
+  // A replaced photo is deleted, not left behind in storage.
+  if (current.avatar_key && current.avatar_key !== avatar) await discardUpload(ctx, current.avatar_key);
   return {};
+}
+
+/** Take your photo or logo off your profile. The file is deleted; nothing else on the profile changes. */
+export async function removeProviderAvatar(ctx: Ctx) {
+  const user = ctx.user!;
+  const current = await one<{ status: string; avatar_key: string | null }>(ctx.db, "SELECT status, avatar_key FROM provider_profiles WHERE user_id = ?", user.id);
+  if (!current) throw notFound();
+  if (current.status === "suspended" || current.status === "rejected") throw forbidden("This provider account can't be edited.");
+  if (!current.avatar_key) return { removed: false };
+  const changed = await run(ctx.db, "UPDATE provider_profiles SET avatar_key = NULL, updated_at = ? WHERE user_id = ? AND avatar_key = ?", ctx.now, user.id, current.avatar_key);
+  if (changed) await discardUpload(ctx, current.avatar_key);
+  return { removed: changed > 0 };
 }
 
 export async function setProviderFlags(ctx: Ctx, input: { online?: boolean; auto_accept?: boolean }) {
@@ -179,8 +230,19 @@ export interface ListingInput {
   allow_manual: boolean; allow_auto: boolean; image_key: string | null;
 }
 
-const APPROVED_FOR_CATEGORY = `EXISTS (SELECT 1 FROM provider_categories x WHERE x.provider_id = l.provider_id AND x.status = 'approved'
-  AND (x.expires_at IS NULL OR x.expires_at > ?) AND (x.category_id = c.id OR (x.category_id = c.parent_id AND (c.regulated = 0 OR pc.regulated = 1))))`;
+/**
+ * Evidence staff accepted stops counting once it expires. True unless this person holds an accepted document that has
+ * expired with no accepted, unexpired document of the same type to replace it.
+ */
+export const checksCurrent = (context: "provider" | "driver", userExpr: string, nowExpr: string) =>
+  `NOT EXISTS (SELECT 1 FROM documents dx WHERE dx.user_id = ${userExpr} AND dx.context = '${context}' AND dx.status = 'accepted' AND dx.removed_at IS NULL AND dx.expires_at IS NOT NULL AND dx.expires_at <= ${nowExpr}
+    AND NOT EXISTS (SELECT 1 FROM documents dy WHERE dy.user_id = dx.user_id AND dy.context = dx.context AND dy.kind = dx.kind AND dy.status = 'accepted' AND dy.removed_at IS NULL AND (dy.expires_at IS NULL OR dy.expires_at > ${nowExpr})))`;
+const REGULATED = "(c.regulated = 1 OR COALESCE(pc.regulated, 0) = 1)";
+
+// Approved for the category and the approval unexpired; in a regulated category the accepted evidence must be current too.
+const APPROVED_FOR_CATEGORY = `EXISTS (SELECT 1 FROM provider_categories x, (SELECT ? AS now) t WHERE x.provider_id = l.provider_id AND x.status = 'approved'
+  AND (x.expires_at IS NULL OR x.expires_at > t.now) AND (x.category_id = c.id OR (x.category_id = c.parent_id AND (c.regulated = 0 OR pc.regulated = 1)))
+  AND (NOT ${REGULATED} OR ${checksCurrent("provider", "l.provider_id", "t.now")}))`;
 
 /** Can this provider list in this category right now? */
 async function categoryApproval(ctx: Ctx, providerId: string, categoryId: string): Promise<boolean> {
@@ -204,31 +266,87 @@ export async function saveListing(ctx: Ctx, input: ListingInput) {
   const urgentPrice = input.urgent_available && input.pricing_type !== "quote" ? input.urgent_price_pence : null;
   const minMinutes = input.pricing_type === "hourly" ? (input.min_minutes ?? 60) : null;
   let id = input.id;
+  let previousImage: string | null = null;
   if (id) {
-    const existing = await one<{ status: string; image_key: string | null }>(ctx.db, "SELECT status, image_key FROM listings WHERE id = ? AND provider_id = ?", id, user.id);
+    const existing = await one<{ status: string; image_key: string | null; archived_at: number | null }>(ctx.db, "SELECT status, image_key, archived_at FROM listings WHERE id = ? AND provider_id = ?", id, user.id);
     if (!existing) throw notFound();
     if (existing.status === "suspended") throw forbidden("This listing has been suspended by SoConvenient. Contact support.");
+    if (existing.archived_at != null) throw conflict("This listing is archived. Restore it before editing.");
+    previousImage = existing.image_key;
     await run(ctx.db, "UPDATE listings SET category_id=?, title=?, description=?, pricing_type=?, price_pence=?, min_minutes=?, duration_minutes=?, urgent_available=?, urgent_price_pence=?, allow_manual=?, allow_auto=?, updated_at=? WHERE id=?",
       input.category_id, input.title, input.description, input.pricing_type, price, minMinutes, input.duration_minutes, input.urgent_available ? 1 : 0, urgentPrice, input.allow_manual ? 1 : 0, input.allow_auto ? 1 : 0, ctx.now, id);
   } else {
+    const owned = await one<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM listings WHERE provider_id = ?", user.id);
+    if ((owned?.n ?? 0) >= MAX_LISTINGS) throw bad(`You can have up to ${MAX_LISTINGS} listings. Edit or reuse an existing one.`);
     id = newId("lst");
     await run(ctx.db, "INSERT INTO listings (id, provider_id, category_id, title, description, pricing_type, price_pence, min_minutes, duration_minutes, urgent_available, urgent_price_pence, allow_manual, allow_auto, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       id, user.id, input.category_id, input.title, input.description, input.pricing_type, price, minMinutes, input.duration_minutes, input.urgent_available ? 1 : 0, urgentPrice, input.allow_manual ? 1 : 0, input.allow_auto ? 1 : 0, ctx.now, ctx.now);
   }
   if (input.image_key) {
     const ok = await run(ctx.db, "UPDATE uploads SET entity_type = 'listing', entity_id = ? WHERE key = ? AND user_id = ? AND purpose = 'listing'", id, input.image_key, user.id);
-    if (ok) await run(ctx.db, "UPDATE listings SET image_key = ? WHERE id = ?", input.image_key, id);
+    if (ok) {
+      await run(ctx.db, "UPDATE listings SET image_key = ? WHERE id = ?", input.image_key, id);
+      if (previousImage && previousImage !== input.image_key) await releaseListingImage(ctx, previousImage);
+    }
   }
   return { id };
+}
+const MAX_LISTINGS = 100;
+
+/** Delete a listing photo's file once no listing shows it any more. */
+async function releaseListingImage(ctx: Ctx, key: string) {
+  if (await one(ctx.db, "SELECT 1 FROM listings WHERE image_key = ?", key)) return;
+  await discardUpload(ctx, key);
+}
+
+/** Take the photo off one of your own listings. The listing itself, and its published state, are unchanged. */
+export async function removeListingPhoto(ctx: Ctx, input: { id: string }) {
+  const user = ctx.user!;
+  const l = await one<{ status: string; image_key: string | null }>(ctx.db, "SELECT status, image_key FROM listings WHERE id = ? AND provider_id = ?", input.id, user.id);
+  if (!l) throw notFound();
+  if (l.status === "suspended") throw forbidden("This listing has been suspended by SoConvenient. Contact support.");
+  if (!l.image_key) return { removed: false };
+  const changed = await run(ctx.db, "UPDATE listings SET image_key = NULL, updated_at = ? WHERE id = ? AND provider_id = ? AND image_key = ?", ctx.now, input.id, user.id, l.image_key);
+  if (changed) await releaseListingImage(ctx, l.image_key);
+  return { removed: changed > 0 };
 }
 
 export async function setListingPublished(ctx: Ctx, input: { id: string; publish: boolean }) {
   const user = ctx.user!;
-  const l = await one<{ status: string; category_id: string }>(ctx.db, "SELECT status, category_id FROM listings WHERE id = ? AND provider_id = ?", input.id, user.id);
+  const l = await one<{ status: string; category_id: string; archived_at: number | null }>(ctx.db, "SELECT status, category_id, archived_at FROM listings WHERE id = ? AND provider_id = ?", input.id, user.id);
   if (!l) throw notFound();
   if (l.status === "suspended") throw forbidden("This listing has been suspended by SoConvenient.");
-  if (input.publish && !(await categoryApproval(ctx, user.id, l.category_id))) throw bad("Your approval for this category is missing or has expired.");
-  await run(ctx.db, "UPDATE listings SET status = ?, updated_at = ? WHERE id = ?", input.publish ? "published" : "draft", ctx.now, input.id);
+  if (input.publish && l.archived_at != null) throw conflict("This listing is archived. Restore it before publishing.");
+  if (input.publish && !(await categoryApproval(ctx, user.id, l.category_id))) throw bad("Your approval for this category is missing or has expired, or a document it relies on has expired.");
+  await run(ctx.db, "UPDATE listings SET status = ?, updated_at = ? WHERE id = ? AND (? = 0 OR archived_at IS NULL)", input.publish ? "published" : "draft", ctx.now, input.id, input.publish ? 1 : 0);
+  return {};
+}
+
+/**
+ * Put away a listing you no longer offer, or bring it back. Archiving never deletes: past bookings, reviews and
+ * the listing's own record stay. Only an unpublished listing with no work under way can be archived, and a
+ * restored listing comes back unpublished, so publishing re-runs the eligibility checks.
+ */
+export async function setListingArchived(ctx: Ctx, input: { id: string; archive: boolean }) {
+  const user = ctx.user!;
+  const l = await one<{ status: string; archived_at: number | null }>(ctx.db, "SELECT status, archived_at FROM listings WHERE id = ? AND provider_id = ?", input.id, user.id);
+  if (!l) throw notFound();
+  if (l.status === "suspended") throw forbidden("This listing has been suspended by SoConvenient. Contact support.");
+  if (!input.archive) {
+    const restored = await run(ctx.db, "UPDATE listings SET archived_at = NULL, updated_at = ? WHERE id = ? AND provider_id = ? AND archived_at IS NOT NULL", ctx.now, input.id, user.id);
+    if (!restored) throw conflict("This listing isn't archived.");
+    return {};
+  }
+  if (l.archived_at != null) throw conflict("This listing is already archived.");
+  if (l.status !== "draft") throw conflict("Unpublish this listing before archiving it.");
+  // The guard is part of the UPDATE, so a booking made at the same moment can't slip past it.
+  const archived = await run(
+    ctx.db,
+    `UPDATE listings SET archived_at = ?, updated_at = ? WHERE id = ? AND provider_id = ? AND status = 'draft' AND archived_at IS NULL
+     AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.listing_id = listings.id AND b.status NOT IN ('completed','cancelled'))
+     AND NOT EXISTS (SELECT 1 FROM booking_offers o JOIN bookings b ON b.id = o.booking_id WHERE o.listing_id = listings.id AND o.status IN ('pending','queued') AND b.status = 'matching')`,
+    ctx.now, ctx.now, input.id, user.id);
+  if (!archived) throw conflict("This listing has bookings that aren't finished yet. Archive it once they are completed or cancelled.");
   return {};
 }
 
@@ -238,7 +356,7 @@ const PUBLIC_FROM = `FROM listings l
   JOIN users u ON u.id = p.user_id
   JOIN categories c ON c.id = l.category_id
   LEFT JOIN categories pc ON pc.id = c.parent_id
-  WHERE l.status = 'published' AND p.status = 'approved' AND u.status = 'active' AND c.active = 1 AND (pc.id IS NULL OR pc.active = 1)
+  WHERE l.status = 'published' AND l.archived_at IS NULL AND p.status = 'approved' AND u.status = 'active' AND c.active = 1 AND (pc.id IS NULL OR pc.active = 1)
   AND ${APPROVED_FOR_CATEGORY}`;
 const BOOKABLE = "AND c.bookings_enabled = 1 AND (pc.id IS NULL OR pc.bookings_enabled = 1)";
 const LISTING_COLS = `l.id, l.title, l.description, l.pricing_type, l.price_pence, l.min_minutes, l.duration_minutes, l.urgent_available, l.urgent_price_pence,
@@ -256,7 +374,14 @@ export interface PublicListing {
   rating: number | null; review_count: number; miles?: number | null;
 }
 
-export interface ListingSearch { category?: string | null; q?: string | null; postcode?: string | null; pricing?: string | null; urgent?: boolean; online?: boolean; sort?: string | null; page?: number | null }
+export interface ListingSearch {
+  category?: string | null; q?: string | null; postcode?: string | null; pricing?: string | null; urgent?: boolean; online?: boolean; sort?: string | null; page?: number | null;
+  /** Highest fixed price or hourly rate. Quote-only listings have no price to compare, so they are left out. */
+  maxPricePence?: number | null;
+  /** A London date (YYYY-MM-DD): keep listings whose provider could start the job that day. */
+  availableOn?: string | null;
+}
+const WORKING_HOURS = "(SELECT group_concat(a.weekday || ':' || a.start_min || ':' || a.end_min, '|') FROM availability a WHERE a.provider_id = p.user_id) AS hours";
 
 export async function searchListings(ctx: Ctx, f: ListingSearch) {
   const where: string[] = [];
@@ -276,7 +401,17 @@ export async function searchListings(ctx: Ctx, f: ListingSearch) {
   }
   if (f.urgent) where.push("l.urgent_available = 1");
   if (f.online) where.push("p.online = 1");
-  let rows = await all<PublicListing>(ctx.db, `SELECT ${LISTING_COLS} ${PUBLIC_FROM} ${where.map((w) => `AND ${w}`).join(" ")} ORDER BY l.created_at DESC LIMIT 300`, ...args);
+  if (f.maxPricePence != null) {
+    where.push("l.pricing_type != 'quote' AND l.price_pence <= ?");
+    args.push(f.maxPricePence);
+  }
+  let rows = await all<PublicListing & { hours?: string | null }>(ctx.db, `SELECT ${LISTING_COLS}, ${WORKING_HOURS} ${PUBLIC_FROM} ${where.map((w) => `AND ${w}`).join(" ")} ORDER BY l.created_at DESC LIMIT 300`, ...args);
+  const dayStart = f.availableOn ? londonToMs(f.availableOn, 0) : null;
+  if (f.availableOn && dayStart != null) {
+    const date = f.availableOn;
+    const busy = await busyPeriods(ctx, [...new Set(rows.map((r) => r.provider_id))], dayStart, dayStart + 25 * 3_600_000);
+    rows = rows.filter((r) => canStartOn(r.hours ?? null, busy.get(r.provider_id) ?? [], date, r.pricing_type === "hourly" ? (r.min_minutes ?? 30) : r.duration_minutes, ctx.now));
+  }
   let area: { outward: string; lat: number | null; lng: number | null } | null = null;
   if (f.postcode) {
     const norm = normalisePostcode(f.postcode);
@@ -297,8 +432,8 @@ export async function searchListings(ctx: Ctx, f: ListingSearch) {
 }
 
 // Provider base coordinates are used for ranking only and are never sent to the browser.
-function stripPrivate(r: PublicListing) {
-  const { lat: _lat, lng: _lng, ...rest } = r;
+function stripPrivate(r: PublicListing & { hours?: string | null }) {
+  const { lat: _lat, lng: _lng, hours: _hours, ...rest } = r;
   return { ...rest, areas: parseJson<string[]>(r.areas, []) };
 }
 
@@ -335,7 +470,8 @@ export async function getPublicProvider(ctx: Ctx, providerId: string) {
     all<{ name: string; regulated: number; expires_at: number | null }>(
       ctx.db,
       `SELECT c.name, c.regulated, x.expires_at FROM provider_categories x JOIN categories c ON c.id = x.category_id
-       WHERE x.provider_id = ? AND x.status = 'approved' AND (x.expires_at IS NULL OR x.expires_at > ?) AND c.active = 1 ORDER BY c.sort`,
+       WHERE x.provider_id = ?1 AND x.status = 'approved' AND (x.expires_at IS NULL OR x.expires_at > ?2) AND c.active = 1
+       AND (c.regulated = 0 OR ${checksCurrent("provider", "x.provider_id", "?2")}) ORDER BY c.sort`,
       providerId, ctx.now,
     ),
   ]);
@@ -391,7 +527,7 @@ export async function findCandidates(
   const rows = await all<CandidateRow>(
     ctx.db,
     `SELECT ${LISTING_COLS}, p.auto_accept,
-      (SELECT group_concat(a.weekday || ':' || a.start_min || ':' || a.end_min, '|') FROM availability a WHERE a.provider_id = p.user_id) AS hours
+      ${WORKING_HOURS}
      ${PUBLIC_FROM} ${BOOKABLE} ${where.map((w) => `AND ${w}`).join(" ")} LIMIT 200`,
     ...args,
   );
@@ -429,6 +565,47 @@ export function withinWorkingHours(hours: string | null, startAt: number, endAt:
   });
 }
 
+/** Scheduled work is booked at least this far ahead and at most this far out. */
+export const MIN_LEAD_MS = 30 * 60_000;
+export const MAX_AHEAD_MS = 120 * 86_400_000;
+
+/** Time off and work already taken on, per provider, overlapping a window. */
+async function busyPeriods(ctx: Ctx, providerIds: string[], from: number, to: number) {
+  const out = new Map<string, { start_at: number; end_at: number }[]>();
+  for (let i = 0; i < providerIds.length; i += 40) {
+    const ids = providerIds.slice(i, i + 40);
+    const marks = ids.map(() => "?").join(",");
+    const rows = await all<{ provider_id: string; start_at: number; end_at: number }>(
+      ctx.db,
+      `SELECT provider_id, start_at, end_at FROM provider_blocks WHERE provider_id IN (${marks}) AND start_at < ? AND end_at > ?
+       UNION ALL SELECT provider_id, start_at, end_at FROM bookings WHERE provider_id IN (${marks}) AND status IN ${ACTIVE_BOOKING_STATUSES} AND start_at < ? AND end_at > ?`,
+      ...ids, to, from, ...ids, to, from);
+    for (const r of rows) out.set(r.provider_id, [...(out.get(r.provider_id) ?? []), r]);
+  }
+  return out;
+}
+
+/**
+ * Could a job of this length be started on this London date? The same tests the matcher applies to one requested
+ * time — the whole job inside working hours, clear of time off and other bookings — tried at each moment a free
+ * stretch can begin: the earliest bookable time, the opening of a working period, or the end of something busy.
+ */
+export function canStartOn(hours: string | null, busy: { start_at: number; end_at: number }[], date: string, minutes: number, now: number): boolean {
+  if (!hours) return false;
+  const weekday = weekdayOfDate(date);
+  const starts = [now + MIN_LEAD_MS, ...busy.map((b) => b.end_at)];
+  for (const h of hours.split("|")) {
+    const [wd, s] = h.split(":").map(Number);
+    const ms = wd === weekday ? londonToMs(date, s) : null;
+    if (ms != null) starts.push(ms);
+  }
+  return starts.some((start) => {
+    const end = start + minutes * 60_000;
+    return start >= now + MIN_LEAD_MS && start <= now + MAX_AHEAD_MS && londonParts(start).date === date
+      && withinWorkingHours(hours, start, end) && !busy.some((b) => b.start_at < end && b.end_at > start);
+  });
+}
+
 // Provider workspace reads ----------------------------------------------------------------
 export async function getProviderWorkspace(ctx: Ctx) {
   const user = ctx.user!;
@@ -438,19 +615,22 @@ export async function getProviderWorkspace(ctx: Ctx) {
     all<{ category_id: string; name: string; status: string; expires_at: number | null; note: string | null; regulated: number; required_checks: string | null }>(
       ctx.db, "SELECT x.category_id, c.name, x.status, x.expires_at, x.note, c.regulated, c.required_checks FROM provider_categories x JOIN categories c ON c.id = x.category_id WHERE x.provider_id = ? ORDER BY c.sort", user.id),
     all<{ id: string; kind: string; status: string; expires_at: number | null; note: string | null; created_at: number; upload_key: string; filename: string | null }>(
-      ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = 'provider' ORDER BY d.created_at DESC", user.id),
+      ctx.db, "SELECT d.id, d.kind, d.status, d.expires_at, d.note, d.created_at, d.upload_key, up.filename FROM documents d JOIN uploads up ON up.key = d.upload_key WHERE d.user_id = ? AND d.context = 'provider' AND d.removed_at IS NULL ORDER BY d.created_at DESC LIMIT 100", user.id),
     all<{ weekday: number; start_min: number; end_min: number }>(ctx.db, "SELECT weekday, start_min, end_min FROM availability WHERE provider_id = ? ORDER BY weekday, start_min", user.id),
     all<{ id: string; start_at: number; end_at: number; note: string | null }>(ctx.db, "SELECT * FROM provider_blocks WHERE provider_id = ? AND end_at > ? ORDER BY start_at LIMIT 100", user.id, ctx.now),
   ]);
   return { profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, categories, documents, availability, blocks };
 }
 
-export async function listOwnListings(ctx: Ctx) {
-  return all<{ id: string; title: string; status: string; pricing_type: string; price_pence: number | null; category_name: string; moderation_note: string | null; updated_at: number; category_ok: number }>(
+/** Your listings: the ones in use by default, or the archived ones. */
+export async function listOwnListings(ctx: Ctx, opts: { archived?: boolean } = {}) {
+  return all<{ id: string; title: string; status: string; pricing_type: string; price_pence: number | null; category_name: string; moderation_note: string | null; updated_at: number; category_ok: number; checks_expired: number; archived_at: number | null }>(
     ctx.db,
-    `SELECT l.id, l.title, l.status, l.pricing_type, l.price_pence, c.name AS category_name, l.moderation_note, l.updated_at, (${APPROVED_FOR_CATEGORY}) AS category_ok
-     FROM listings l JOIN categories c ON c.id = l.category_id LEFT JOIN categories pc ON pc.id = c.parent_id WHERE l.provider_id = ? ORDER BY l.updated_at DESC`,
-    ctx.now, ctx.user!.id,
+    `SELECT l.id, l.title, l.status, l.pricing_type, l.price_pence, c.name AS category_name, l.moderation_note, l.updated_at, (${APPROVED_FOR_CATEGORY}) AS category_ok,
+      (${REGULATED} AND NOT ${checksCurrent("provider", "l.provider_id", "tn.now")}) AS checks_expired, l.archived_at
+     FROM listings l JOIN categories c ON c.id = l.category_id LEFT JOIN categories pc ON pc.id = c.parent_id, (SELECT ? AS now) tn
+     WHERE l.provider_id = ? AND l.archived_at IS ${opts.archived ? "NOT NULL" : "NULL"} ORDER BY l.updated_at DESC LIMIT 200`,
+    ctx.now, ctx.now, ctx.user!.id,
   );
 }
 

@@ -30,17 +30,16 @@ export default function Branch() {
     return `?${next}`;
   };
   return (
-    <div className="wrap section-tight theme-shop">
+    <div className="wrap section-tight">
       <div className="stack stack-l">
         <header className="stack">
           <Link className="back" to="/shop"><Icon name="arrow-left" size={16} />All stores</Link>
           <div className="row between top">
             <div className="stack stack-s">
-              <span className="eyebrow">{KIND_LABEL[branch.kind]}</span>
               <h1>{branch.name}</h1>
-              <span className="muted">{branch.address}, {branch.postcode} · {todayHours(branch.hours, now)}</span>
+              <span className="muted">{KIND_LABEL[branch.kind]} · {branch.address}, {branch.postcode} · {todayHours(branch.hours, now)}</span>
             </div>
-            {checkoutOpen ? <Badge tone="green">Ordering open</Badge> : <Badge>Browse only</Badge>}
+            {checkoutOpen && <Badge tone="green">Ordering open</Badge>}
           </div>
           {!checkoutOpen && <Notice icon="info">Ordering from this store isn't open yet. You can browse and add items to your basket in the meantime.</Notice>}
           <p className="small muted">{markupNote(branch.kind)} {feePence != null ? `Shopping and delivery is ${gbp(feePence)} per order.` : "The delivery fee for this type of store hasn't been set yet."}</p>
@@ -56,7 +55,7 @@ export default function Branch() {
             {category && <input type="hidden" name="category" value={category} />}
             {sp.get("q") && <input type="hidden" name="q" value={sp.get("q")!} />}
             <label className="small muted" htmlFor="sort">Sort</label>
-            <select id="sort" name="sort" className="select" style={{ width: "auto", minHeight: 42 }} defaultValue={sp.get("sort") ?? ""} onChange={(e) => e.currentTarget.form?.requestSubmit()}>
+            <select id="sort" name="sort" className="select" style={{ width: "auto", minHeight: 38 }} defaultValue={sp.get("sort") ?? ""} onChange={(e) => e.currentTarget.form?.requestSubmit()}>
               <option value="">Name</option><option value="price">Price: low to high</option><option value="price-desc">Price: high to low</option>
             </select>
           </Form>
@@ -68,18 +67,23 @@ export default function Branch() {
           </nav>
         )}
 
-        {products.length > 0 ? <div className="pgrid">{products.map((p) => <ProductTile key={p.id} p={p} branchSlug={branch.slug} />)}</div> : (
-          <Empty icon="bag" title={sp.get("q") || category ? "No products match" : "No products listed yet"} action={sp.get("q") || category ? <Link className="btn btn-secondary" to="?">Clear filters</Link> : <Link className="btn" to="/request">Request a product</Link>}>
-            {sp.get("q") || category ? "Try a different search or department." : "Our team hasn't published products for this store yet. If you need something specific, send us a request."}
+        {products.length > 0 ? (
+          <>
+            <p className="small muted">{total} {total === 1 ? "product" : "products"}</p>
+            <div className={products.some((p) => p.image_key) ? "pgrid" : "plist"}>{products.map((p) => <ProductTile key={p.id} p={p} branchSlug={branch.slug} />)}</div>
+          </>
+        ) : (
+          <Empty title={sp.get("q") || category ? "No products match" : "No products listed yet"} action={sp.get("q") || category ? <Link className="link" to="?">Clear filters</Link> : <Link className="link" to="/request">Request a product</Link>}>
+            {sp.get("q") || category ? "Try a different search or department." : "Our team hasn't published products for this store yet."}
           </Empty>
         )}
-        <div className="row between"><span className="small muted">{total} {total === 1 ? "product" : "products"}</span></div>
         <Pager page={page} hasMore={page * pageSize < total} />
 
-        <section className="card card-flat stack">
-          <h3>Store details</h3>
+        <hr />
+        <section className="stack">
+          <h2>Opening hours</h2>
           <HoursTable hours={branch.hours} />
-          {branch.hours_checked_at && <p className="small muted">Opening hours recorded by our team on {fmtDate(branch.hours_checked_at)}. They can change — your shopper works to the store's actual hours.</p>}
+          {branch.hours_checked_at && <p className="small muted">Recorded by our team on {fmtDate(branch.hours_checked_at)}. Hours can change; your shopper works to the store's actual hours.</p>}
         </section>
       </div>
     </div>

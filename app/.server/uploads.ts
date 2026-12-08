@@ -1,7 +1,7 @@
 // R2 uploads. Public media (catalogue, listing and profile images) is served from /media/*.
 // Everything else is private and served from /files/* only after an access check.
 import { fileUrl } from "~/shared/format";
-import { AppError, all, bad, can, forbidden, notFound, one, randomToken, rateLimit, run, type Ctx } from "./core";
+import { AppError, all, audit, bad, can, forbidden, notFound, one, randomToken, rateLimit, run, type Ctx } from "./core";
 
 type Kind = "image" | "image_or_pdf";
 const PURPOSES: Record<string, { visibility: "public" | "private"; kind: Kind; staffOnly?: boolean }> = {
@@ -92,6 +92,7 @@ export async function serveFile(ctx: Ctx, key: string): Promise<Response> {
   if (!isPublic && !(await mayRead(ctx, up))) throw notFound(); // 404, not 403: never confirm a private file exists
   const object = await ctx.env.BUCKET.get(key);
   if (!object) throw notFound();
+  await recordStaffView(ctx, up);
   return new Response(object.body, {
     headers: {
       "Content-Type": up.content_type,
@@ -103,6 +104,33 @@ export async function serveFile(ctx: Ctx, key: string): Promise<Response> {
       ...(isPublic ? {} : { "X-Robots-Tag": "noindex" }),
     },
   });
+}
+
+/**
+ * Verification documents and till receipts are sensitive: when staff open one that isn't their own upload, the audit
+ * log records who and which file. At most one entry per person and file each hour, so reloading an image doesn't flood it.
+ */
+async function recordStaffView(ctx: Ctx, up: UploadRow): Promise<void> {
+  const user = ctx.user;
+  if (!user || user.id === up.user_id || !can(user, "staff") || (up.purpose !== "document" && up.purpose !== "receipt")) return;
+  const action = up.purpose === "document" ? "document.view" : "receipt.view";
+  const recent = await one(ctx.db, "SELECT 1 FROM audit_log WHERE entity_type = 'file' AND entity_id = ? AND action = ? AND actor_id = ? AND created_at > ?", up.key, action, user.id, ctx.now - 3_600_000);
+  if (recent) return;
+  await audit(ctx, action, "file", up.key, null, { owner: up.user_id, [up.entity_type ?? "record"]: up.entity_id });
+}
+
+/**
+ * Delete a file nothing points at any more. The row is detached first, so if the object delete fails
+ * the scheduled orphan purge removes it later instead of leaving a file that is never cleaned up.
+ */
+export async function discardUpload(ctx: Ctx, key: string): Promise<void> {
+  await run(ctx.db, "UPDATE uploads SET entity_type = NULL, entity_id = NULL WHERE key = ?", key);
+  try {
+    await ctx.env.BUCKET.delete(key);
+    await run(ctx.db, "DELETE FROM uploads WHERE key = ? AND entity_id IS NULL", key);
+  } catch (e) {
+    console.error("upload discard deferred to the orphan purge", key, e instanceof Error ? e.message : e);
+  }
 }
 
 /** Housekeeping: remove files that were uploaded but never attached to anything. */

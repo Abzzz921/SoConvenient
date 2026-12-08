@@ -1,14 +1,10 @@
 import type { ReactNode } from "react";
-import { LogoMark } from "./icons";
 
 export function AuthCard({ title, sub, children, footer }: { title: string; sub?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
     <div className="wrap auth">
-      <div className="auth-card stack stack-l rise">
-        <div className="stack">
-          <LogoMark size={44} />
-          <div className="stack stack-s"><h1 style={{ fontSize: "1.9rem" }}>{title}</h1>{sub && <p className="muted">{sub}</p>}</div>
-        </div>
+      <div className="auth-card stack stack-l">
+        <div className="stack stack-s"><h1>{title}</h1>{sub && <p className="muted">{sub}</p>}</div>
         {children}
         {footer && <div className="small muted">{footer}</div>}
       </div>

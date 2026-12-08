@@ -1,9 +1,11 @@
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
+import { financeExceptions } from "../app/.server/admin";
+import { handleApi } from "../app/.server/api";
 import { expireStaleOrders, getOrder, driverWorkspace } from "../app/.server/orders";
 import { checkoutQuote, getBranch, getCart, listStores } from "../app/.server/retail";
 import { stripeDouble } from "./stripe-double";
-import { type Client, addAddress, completeCheckout, publishPolicies, row, rows, setSetting, signUp, staff, uniq } from "./helpers";
+import { type Client, ORIGIN, addAddress, completeCheckout, publishPolicies, row, rows, setSetting, signUp, staff, uniq } from "./helpers";
 
 let admin: Client;
 let grocery: { branchId: string; slug: string };
@@ -482,5 +484,163 @@ describe("regressions", () => {
     expect(ws.history.map((h) => h.id)).toContain(o.id);
     expect(ws.earnings.map((e) => e.type)).toContain("reimbursement");
     expect((await o.driver.call("driver.accept", { order_id: waiting.id })).status).toBe(403);
+  });
+});
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
+async function uploadImage(c: Client, purpose: string): Promise<string> {
+  const form = new FormData();
+  form.set("purpose", purpose);
+  form.set("file", new File([PNG as Uint8Array<ArrayBuffer>], "photo.png", { type: "image/png" }));
+  const res = (await handleApi(new Request(`${ORIGIN}/api/upload`, { method: "POST", headers: { Origin: ORIGIN, Cookie: c.cookie, "CF-Connecting-IP": c.ip }, body: form }), env))!;
+  if (res.status !== 200) throw new Error(`upload failed: ${res.status}`);
+  return ((await res.json()) as { data: { key: string } }).data.key;
+}
+const slot = (id: string) => row("SELECT weekday, start_min, end_min, capacity, active FROM delivery_slots WHERE id = ?", id);
+
+describe("delivery windows", () => {
+  it("persist every submitted field: day, times, capacity and whether the window is active", async () => {
+    expect((await (await staff("support")).call("admin.slot.save", { weekdays: [2], start: "07:00", end: "08:00", capacity: 3 })).status).toBe(403);
+    const paused = await admin.must<{ ids: string[] }>("admin.slot.save", { weekdays: [2, 4, 4], start: "07:00", end: "08:00", capacity: 3, active: false });
+    expect(paused.ids).toHaveLength(2); // one window per distinct day
+    expect(await slot(paused.ids[0])).toEqual({ weekday: 2, start_min: 420, end_min: 480, capacity: 3, active: 0 }); // "not active" is stored, not ignored
+    expect(await slot(paused.ids[1])).toEqual({ weekday: 4, start_min: 420, end_min: 480, capacity: 3, active: 0 });
+
+    const created = await admin.must<{ ids: string[] }>("admin.slot.save", { weekdays: [3], start: "07:00", end: "08:00", capacity: 4 });
+    const [id] = created.ids;
+    expect(await slot(id)).toEqual({ weekday: 3, start_min: 420, end_min: 480, capacity: 4, active: 1 }); // the "add" form has no tick box: new windows start active
+
+    await admin.must("admin.slot.save", { id, weekdays: [5], start: "07:30", end: "09:00", capacity: 9, active: true });
+    expect(await slot(id)).toEqual({ weekday: 5, start_min: 450, end_min: 540, capacity: 9, active: 1 }); // the day can be changed, not just the times
+    expect((await admin.call("admin.slot.save", { id, weekdays: [1, 2], start: "07:30", end: "09:00", capacity: 9, active: true })).status).toBe(400); // one window, one day
+    expect((await admin.call("admin.slot.save", { id: "slt_missing", start: "07:30", end: "09:00", capacity: 9 })).status).toBe(404);
+    expect(await slot(id)).toMatchObject({ weekday: 5, active: 1 });
+
+    await admin.must("admin.slot.save", { id, start: "07:30", end: "09:00", capacity: 0 }); // unticked box on the edit form
+    expect(await slot(id)).toEqual({ weekday: 5, start_min: 450, end_min: 540, capacity: 0, active: 0 });
+    const audit = await rows<{ meta: string }>("SELECT meta FROM audit_log WHERE action = 'slot.save' AND entity_id = ? ORDER BY created_at", id);
+    expect(JSON.parse(audit[audit.length - 1].meta)).toMatchObject({ capacity: 0, active: false });
+
+    // Paused windows are never offered at checkout.
+    const jam = await product(grocery.branchId, "Jam", "2");
+    const b = await basket(grocery.branchId, [[jam, 1]]);
+    const offered = new Set(b.quote.slots.map((s) => s.slot_id));
+    expect([...paused.ids, id].some((x) => offered.has(x))).toBe(false);
+    expect(offered.size).toBeGreaterThan(0);
+  });
+});
+
+describe("shopper earnings and finance exceptions", () => {
+  it("earnings rows carry the order they belong to", async () => {
+    const eggs = await product(grocery.branchId, "Eggs", "3");
+    const o = await shopping(grocery.branchId, [[eggs, 1]]);
+    await o.driver.must("driver.itemFound", { item_id: o.itemIds[0] });
+    await o.driver.must("driver.purchased", { order_id: o.id, receipt_gbp: "3.00" });
+    await o.driver.must("driver.enRoute", { order_id: o.id });
+    await o.driver.must("driver.delivered", { order_id: o.id, note: "Handed over at the door" });
+    const ref = (await row("SELECT ref FROM orders WHERE id = ?", o.id))!.ref;
+    const ws = await driverWorkspace(await o.driver.ctx());
+    if (ws.profile === null) throw new Error("profile missing");
+    expect(ws.earnings.find((e) => e.order_id === o.id)).toMatchObject({ order_id: o.id, ref, type: "reimbursement", amount_pence: 300 });
+    const ex = await financeExceptions(await admin.ctx());
+    expect(ex.earnings.find((e) => e.order_id === o.id)).toMatchObject({ ref, amount_pence: 300 });
+  });
+
+  it("a cancelled order whose refund failed is listed until staff have really refunded it", async () => {
+    const soap = await product(grocery.branchId, "Soap", "5"); // £6.00 + £4.99
+    const o = await placed(grocery.branchId, [[soap, 1]]);
+    stripeDouble.failNext.refund = true;
+    await o.customer.must("order.cancel", { order_id: o.id, reason: "Ordered twice" });
+    expect(await order(o.id)).toMatchObject({ status: "cancelled", paid_pence: 1099, refunded_pence: 0 });
+    const ex = await financeExceptions(await admin.ctx());
+    expect(ex.unrefundedCancellations.find((u) => u.entity_id === o.id)).toMatchObject({ entity_type: "order", paid_pence: 1099, refunded_pence: 0, outstanding_pence: 1099, cancel_reason: "Ordered twice" });
+    expect(ex.refunds.some((r) => r.entity_id === o.id)).toBe(true);
+
+    // Staff re-issue the refund; it is bounded by what is still held and never repeated.
+    expect((await admin.call("admin.refund", { entity_type: "order", entity_id: o.id, amount_gbp: "20", reason: "Re-issue", idem_key: uniq("r") })).status).toBe(400);
+    const again = { entity_type: "order", entity_id: o.id, amount_gbp: "10.99", reason: "Refund re-issued after the first attempt failed", idem_key: uniq("r") };
+    await admin.must("admin.refund", again);
+    expect((await admin.must("admin.refund", again)).duplicate).toBe(true);
+    expect(await order(o.id)).toMatchObject({ status: "cancelled", payment_status: "refunded", refunded_pence: 1099, total_pence: 1099 });
+    expect(stripeDouble.intents.get(o.session.payment_intent!)!.refunded).toBe(1099);
+    expect((await financeExceptions(await admin.ctx())).unrefundedCancellations.some((u) => u.entity_id === o.id)).toBe(false);
+    expect((await admin.call("admin.refund", { ...again, idem_key: uniq("r") })).status).toBe(409); // nothing left to refund
+  });
+});
+
+describe("catalogue images and categories", () => {
+  it("a product image can be removed or replaced; images on past orders are kept", async () => {
+    const first = await uploadImage(admin, "product");
+    const created = await admin.must<{ id: string }>("admin.product.save", { branch_id: grocery.branchId, name: `Honey ${uniq()}`, source: "Shelf price checked in store", checked_on: today(), orderable: true, publish: true, image_key: first, variants: [{ label: "", unit: "each", cost_gbp: "4", availability: "in_stock", active: true }] });
+    const details = { id: created.id, branch_id: grocery.branchId, name: `Honey ${uniq()}`, source: "Shelf price checked in store", checked_on: today(), orderable: true, publish: true, variants: [{ id: (await row("SELECT id FROM variants WHERE product_id = ?", created.id))!.id, label: "", unit: "each", cost_gbp: "4", availability: "in_stock", active: true }] };
+    const second = await uploadImage(admin, "product");
+    await admin.must("admin.product.save", { ...details, image_key: second });
+    expect(await env.BUCKET.head(first)).toBeNull(); // the replaced file is not left behind
+    expect(await row("SELECT 1 AS x FROM uploads WHERE key = ?", first)).toBeNull();
+
+    expect((await (await staff("support")).call("admin.product.image.remove", { id: created.id })).status).toBe(403);
+    expect((await admin.call("admin.product.image.remove", { id: "prd_missing" })).status).toBe(404);
+    expect(await admin.must("admin.product.image.remove", { id: created.id })).toEqual({ removed: true });
+    expect(await row("SELECT image_key, status FROM products WHERE id = ?", created.id)).toEqual({ image_key: null, status: "published" });
+    expect(await env.BUCKET.head(second)).toBeNull();
+    expect((await row("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'product.image_remove' AND entity_id = ?", created.id))!.n).toBe(1);
+    expect(await admin.must("admin.product.image.remove", { id: created.id })).toEqual({ removed: false });
+
+    // An image a customer's order line points at survives its removal from the catalogue.
+    const third = await uploadImage(admin, "product");
+    await admin.must("admin.product.save", { ...details, image_key: third });
+    const variantId = details.variants[0].id as string;
+    const o = await placed(grocery.branchId, [[variantId, 1]]);
+    expect((await row("SELECT image_key FROM order_items WHERE order_id = ?", o.id))!.image_key).toBe(third);
+    await admin.must("admin.product.image.remove", { id: created.id });
+    expect(await env.BUCKET.head(third)).not.toBeNull();
+  });
+
+  it("a switched-off category is no longer offered as a shop filter", async () => {
+    const name = `Seasonal ${uniq()}`;
+    const made = await admin.must<{ id: string }>("admin.category.save", { name, kind: "retail", active: true, bookings_enabled: true });
+    await product(grocery.branchId, "Advent calendar", "6", { category_id: made.id });
+    const customer = await signUp();
+    expect((await getBranch(await customer.ctx(), grocery.slug, {}))!.categories.some((c) => c.name === name)).toBe(true);
+    expect((await admin.call("admin.category.delete", { id: made.id })).status).toBe(409); // products are filed under it
+    await admin.must("admin.category.save", { id: made.id, name, kind: "retail", active: false, bookings_enabled: true });
+    expect((await getBranch(await customer.ctx(), grocery.slug, {}))!.categories.some((c) => c.name === name)).toBe(false);
+  });
+});
+
+describe("shopper/driver service areas", () => {
+  it("the open queue and taking an order from it follow the areas a shopper has said they cover", async () => {
+    const tea = await product(grocery.branchId, "Tea", "3");
+    const o = await placed(grocery.branchId, [[tea, 1]]); // delivered to RM9
+    const profile = { phone: "07700 900777", base_postcode: "RM9 5XX", vehicle: "Car" };
+    const queued = async (d: Client) => { const ws = await driverWorkspace(await d.ctx()); return ws.profile !== null && ws.queue.some((q) => q.id === o.id); };
+
+    const anywhere = await shopper("Any Area"); // no areas listed: everywhere we deliver
+    const elsewhere = await shopper("Barking Only");
+    await elsewhere.must("driver.profile", { ...profile, areas: "IG11, E6" });
+    const local = await shopper("Romford Postcodes");
+    await local.must("driver.profile", { ...profile, areas: "RM" });
+    expect(await queued(anywhere)).toBe(true);
+    expect(await queued(local)).toBe(true);
+    expect(await queued(elsewhere)).toBe(false);
+
+    const refused = await elsewhere.call("driver.accept", { order_id: o.id });
+    expect(refused.status).toBe(403);
+    expect(refused.error?.message).toContain("outside the areas");
+    expect((await row("SELECT status, driver_id FROM orders WHERE id = ?", o.id))).toEqual({ status: "placed", driver_id: null });
+
+    // Staff can still give the order to them directly, and then it is theirs to take.
+    await admin.must("admin.order.offer", { order_id: o.id, driver_id: elsewhere.userId, reason: "Only shopper free this evening" });
+    const ws = await driverWorkspace(await elsewhere.ctx());
+    expect(ws.profile !== null && ws.offers.map((x) => x.id)).toEqual([o.id]);
+    await elsewhere.must("driver.accept", { order_id: o.id });
+    expect((await row("SELECT status, driver_id FROM orders WHERE id = ?", o.id))).toEqual({ status: "assigned", driver_id: elsewhere.userId });
+
+    // Widening their areas opens the queue to them for the next order.
+    const next = await placed(grocery.branchId, [[tea, 1]]);
+    await anywhere.must("driver.profile", { ...profile, areas: "IG11" });
+    expect((await anywhere.call("driver.accept", { order_id: next.id })).status).toBe(403);
+    await anywhere.must("driver.profile", { ...profile, areas: "IG11 RM9" });
+    await anywhere.must("driver.accept", { order_id: next.id });
   });
 });

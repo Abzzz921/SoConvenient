@@ -18,7 +18,7 @@ export default function SupportCases() {
   return (
     <div className="stack stack-l">
       <PageHead title="Support" sub="Your conversations with the SoConvenient team." actions={<Link className="btn" to="/support">Contact support</Link>} />
-      {items.length === 0 ? <Empty icon="message" title="No support conversations" action={<Link className="btn btn-secondary" to="/support">Contact support</Link>}>If you need help with a booking, an order or your account, start a conversation.</Empty> : (
+      {items.length === 0 ? <Empty title="No support conversations">Messages you send to the team, and their replies, appear here.</Empty> : (
         <div className="panel"><div className="rows">
           {items.map((c) => (
             <Link key={c.id} className="rowlink" to={`/account/support/${c.id}`}>

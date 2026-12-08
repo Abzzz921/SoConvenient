@@ -1,38 +1,38 @@
 # SoConvenient — progress log
 
-Concise checkpoints so work can resume without repeating completed tasks.
+Concise checkpoints so work can resume without repeating completed tasks. Setup and activation steps are in `README.md`.
 
-## Done
-- [x] Specs read (`md/`); stack fixed: React Router 7 (SSR) + Cloudflare Workers, D1, R2, Stripe Connect (separate charges and transfers), custom auth (PBKDF2 + hashed session tokens).
-- [x] Scaffold, schema (`migrations/0001_schema.sql`), taxonomy/config only (`0002_taxonomy.sql`, no operational data).
-- [x] Server layer `app/.server/*`; all mutations via `POST /api/<action>`.
-- [x] Brand + design system (`app/app.css`, `app/components/*`), favicon, web manifest.
-- [x] Customer site: home, services, listing, provider profile, booking (manual + auto), shop, basket, checkout, search, request, support, about, policies, recruitment pages, auth, account.
-- [x] Provider portal, shopper/driver portal, admin dashboard (all routes in `app/routes.ts` exist).
-- [x] Backend fixes found during portal work: cancel-after-purchase records receipt cost + driver reimbursement; repeat dispute refunds use a per-review key; blank numbers no longer coerce to 0; settings only cleared explicitly; driver history/earnings visible when ineligible; guest support replies emailed (or truthfully reported as not sent); branch "hours checked" only restamped when hours change.
-- [x] Checks at this checkpoint: `tsc` clean, `eslint app` clean, **107 tests passing**, `react-router build` succeeds.
-- [x] Isolated E2E harness: `npm run e2e` (`scripts/e2e.mjs`) — throwaway D1/R2 in `.e2e/`, Stripe test double with hosted-checkout/onboarding stand-in on :4242, app on :5199. `scripts/create-admin.mjs` accepts `--persist-to/--config`.
+## State (8 Dec 2026)
+- Stack: React Router 7 (SSR) + Cloudflare Workers, D1, R2, one-minute cron, Stripe Connect (separate charges and transfers), custom auth (PBKDF2 + hashed session tokens), Resend for email (fail-closed when unset).
+- Migrations `0001_schema` → `0004_alerts_and_archive`. A fresh database holds only the taxonomy (154 categories) and 13 retailer names, all inactive. No operational rows.
+- All four areas built and wired to the backend: customer site, provider portal, shopper/driver portal, admin dashboard. Every mutation goes through `POST /api/<action>`.
+- Design pass complete: one typeface (Hanken Grotesk), evergreen `#0e5a43`, hairline rules, underline tabs, dot + word statuses, original doorstep illustration and icon set. No shadows, gradients, entrance animations, eyebrow labels, pill clutter or marketing filler. Portals use dense rows/tables and one primary action per section.
+- Spec gaps closed since the previous checkpoint: listing/product/avatar photo removal, document withdrawal, driver profile editing + coverage areas, payout hold/release, category delete, finance exceptions (failed transfers, mismatches, unrefunded cancellations), refunds on cancelled records, search price/date filters, transaction alert emails, staff alerts, support case assignment, private-file view audit, expired-document enforcement, optional completion auto-confirm (off until set), stale-request expiry, listing archive/restore.
 
-## Browser verification (desktop 1440) — verified so far
-- Home, become-a-provider, register, admin bootstrap link → admin account, admin overview.
-- Admin: settings/launch (readiness, gates, open bookings dialog), policy editor, fees view, retailer + branch forms (real postcodes.io lookup), delivery area, branch product list, product editor, applications list + detail (document accept, category review, approve).
-- Provider: application form, status page, document upload (R2), listing create with photo + publish, availability, go online, Stripe onboarding round trip through the double (webhook + return).
-- Public category page shows the published listing.
+## Verified
+- `npm run check`: typecheck, ESLint, 152 tests (8 files), production build, `wrangler deploy --dry-run` (default and `CLOUDFLARE_ENV=staging`).
+- Client bundle scanned: no secrets, SQL or server code in `build/client`.
+- Browser, isolated test environment (:5071, synthetic accounts): every journey in `md/ACCEPTANCE.md` §3 for all four roles, plus staff least-privilege, suspension, launch gates, CSV import/export, payout hold, case assignment.
+- Responsive: no horizontal overflow at 390 and 768 on customer, provider, driver and admin pages; desktop at 1280–1440.
+- Normal local database inspected: zero users, bookings, orders, listings, products, reviews, ledger rows.
 
-## Next (not yet done)
-- [ ] Browser: customer booking → provider accept → pay (double) → progress → confirm → review; quote and dispute paths.
-- [ ] Browser: driver apply/approve; customer basket → checkout → pay; driver accept, shop, substitution, purchase, deliver.
-- [ ] Browser: request-anything, support cases, admin bookings/orders/finance/audit, account pages.
-- [ ] Mobile (390) and tablet (768) pass on all of the above; console/network error sweep.
-- [ ] Polish noted: tables squash narrow columns (email wraps mid-word); 4 stats in a 3-column grid leave an orphan (provider overview, admin overview); icons shrink in the "What we ask of you" list on recruitment pages (add `flex-shrink: 0`); product-editor availability select text is clipped; dialogs without a Cancel button need a close control; `/favicon.ico` should redirect to `/favicon.svg`.
-- [ ] `wrangler deploy --dry-run`, client-bundle leak check, no-demo-data scan.
-- [ ] README, `.dev.vars.example` review, asset/licence manifest, launch checklist, acceptance mapping, final report.
-- [ ] Remove `.e2e/` after verification (synthetic accounts live only there; credentials in `.e2e/accounts.json`).
+## Not verifiable locally (needs the founder's accounts)
+- Real Cloudflare deploy (D1/R2 creation, secrets, domain).
+- Real Stripe test-mode run: Connect onboarding, hosted checkout, webhook delivery, refund, transfer. Locally these run against the Stripe test double in `tests/stripe-double.ts` only.
+- Real email delivery through Resend.
+- Founder decisions: policies, launch confirmations, fees, delivery area and windows, verified catalogue prices, first providers and drivers.
+
+## Deliberate choices
+- Document expiry blocks providers only in regulated categories; shoppers/drivers are blocked fully.
+- Peak/overnight rates are not implemented (optional in the spec). No notification opt-out. A failed alert email is not retried.
+- A reviewed application's unreviewed documents can't be withdrawn by the applicant; rejected ones can, accepted ones never.
+- Shopper/driver compensation is recorded, never paid automatically.
 
 ## Notes
 - `.npmrc` has `legacy-peer-deps=true` (npm arborist crash otherwise).
 - `compatibility_date` is pinned to what the installed `workerd` supports (2026-08-01).
 - Invariant: a partial refund also lowers the agreed total, so `due = total − (paid − refunded)`.
-- A failed Stripe refund is never retried under the same key (ambiguous failures could double-refund); staff re-issue with a new key after checking Finance → Exceptions.
+- A failed Stripe refund is never retried under the same key; staff re-issue after checking Finance → Exceptions.
 - Use Write/Edit or a script file for code containing backslashes or apostrophes; shell heredocs/`node -e` mangle them.
 - API validation errors return 422.
+- `.e2e/` holds only synthetic test records (git-ignored). Wipe with `npm run e2e -- --reset` or delete the folder.

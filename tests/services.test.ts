@@ -1,3 +1,4 @@
+import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { expireStaleBookings, getBooking, listProviderJobs } from "../app/.server/bookings";
 import { getPublicListing, searchListings } from "../app/.server/providers";
@@ -437,5 +438,65 @@ describe("regressions", () => {
     expect((await row("SELECT value FROM settings WHERE key = 'grocery_min_pence'"))!.value).toBe("1500");
     await admin.must("admin.setting.update", { key: "grocery_min_pence", unset: true, reason: "No minimum for now" });
     expect((await row("SELECT value FROM settings WHERE key = 'grocery_min_pence'"))?.value ?? null).toBeNull();
+  });
+});
+
+describe("requests nobody is answering", () => {
+  it("a request stranded with no live offer is moved on by the scheduled job instead of waiting forever", async () => {
+    const z = zone();
+    const a = await provider(admin, { areas: z.outward, price: "40" });
+    const customer = await signUp();
+    const { id } = await customer.must("booking.create", auto(await addAddress(customer, z.postcode)));
+    expect(await status(id)).toBe("matching");
+    // The state an interrupted request leaves behind: its only offer answered, the booking never moved on.
+    await row("UPDATE booking_offers SET status = 'declined', responded_at = ? WHERE id = ? RETURNING id", Date.now(), await pendingOffer(id, a.client.userId));
+    expect(await status(id)).toBe("matching");
+    await expireStaleBookings(await admin.ctx());
+    expect(await status(id)).toBe("unassigned");
+    expect((await row("SELECT title FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 1", customer.userId))!.title).toBe("No provider available yet");
+    await expireStaleBookings(await admin.ctx()); // safe to run again
+    expect((await row("SELECT COUNT(*) AS n FROM events WHERE entity_id = ? AND type = 'unassigned'", id))!.n).toBe(1);
+  });
+
+  it("the customer can ask us to look again, with fresh price consent, only while bookings are open", async () => {
+    const z = zone();
+    const a = await provider(admin, { areas: z.outward, price: "40" });
+    const customer = await signUp();
+    const { id } = await customer.must("booking.create", auto(await addAddress(customer, z.postcode)));
+    await a.client.must("booking.offer", { offer_id: await pendingOffer(id, a.client.userId), accept: false });
+    expect(await status(id)).toBe("unassigned");
+    expect((await customer.call("booking.rematch", { booking_id: id, max_price_gbp: "80" })).status).toBe(409); // nobody else is eligible yet
+    const b = await provider(admin, { areas: z.outward, price: "70" });
+    expect((await (await signUp()).call("booking.rematch", { booking_id: id, max_price_gbp: "80" })).status).toBe(404); // not their booking
+    expect((await customer.call("booking.rematch", { booking_id: id })).status).toBe(400); // the price limit must be agreed afresh
+
+    await setSetting(admin, "services_live", false);
+    expect((await customer.call("booking.rematch", { booking_id: id, max_price_gbp: "80" })).status).toBe(503); // bookings are closed
+    expect(await status(id)).toBe("unassigned");
+    await setSetting(admin, "services_live", true);
+
+    await customer.must("booking.rematch", { booking_id: id, max_price_gbp: "80" });
+    expect(await status(id)).toBe("matching");
+    expect(await pendingOffer(id, b.client.userId)).toBeTruthy();
+    expect(await pendingOffer(id, a.client.userId)).toBeUndefined(); // the provider who declined is not asked again
+    expect((await customer.call("booking.rematch", { booking_id: id, max_price_gbp: "80" })).status).toBe(409); // already looking
+  });
+});
+
+describe("limits on what one account can hold", () => {
+  it("caps the number of listings a provider can create", async () => {
+    const z = zone();
+    const p = await provider(admin, { areas: z.outward, stripe: false });
+    const now = Date.now();
+    const filler = Array.from({ length: 99 }, (_, i) => env.DB.prepare("INSERT INTO listings (id, provider_id, category_id, title, description, pricing_type, price_pence, duration_minutes, allow_manual, allow_auto, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(`lst_cap_${p.client.userId}_${i}`, p.client.userId, "cleaning", `Capacity fixture ${i}`, "Fixture", "fixed", 1000, 60, 1, 1, now, now));
+    for (let i = 0; i < filler.length; i += 33) await env.DB.batch(filler.slice(i, i + 33));
+    const listing = { category_id: "cleaning", title: "One too many", description: "A real description.", pricing_type: "fixed", price_gbp: "45", allow_manual: true, allow_auto: true };
+    const refused = await p.client.call("listing.save", listing);
+    expect(refused.status).toBe(400);
+    expect(refused.error?.message).toContain("up to 100");
+    await p.client.must("listing.save", { ...listing, id: p.listingId, title: "Editing still works" }); // existing listings stay editable
+    await env.DB.prepare("DELETE FROM listings WHERE id LIKE ?").bind(`lst_cap_${p.client.userId}_%`).run();
+    await p.client.must("listing.save", listing);
   });
 });

@@ -7,6 +7,8 @@ import tsconfigPaths from "vite-tsconfig-paths";
 // local D1/R2 state directory and its own test-only configuration, so the normal development database and
 // configuration never receive test records or test values.
 export default defineConfig({
+  // Never inline assets as data: URIs — the production Content-Security-Policy only allows same-origin fonts and scripts.
+  build: { assetsInlineLimit: 0 },
   plugins: [
     cloudflare({
       viteEnvironment: { name: "ssr" },
