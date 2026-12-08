@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "react-router dev --host 0.0.0.0 --port 5070 --strictPort",
     "build": "react-router build",
+    "deploy": "wrangler d1 migrations apply DB --remote --env production && wrangler deploy",
     "preview": "vite preview",
     "typegen": "wrangler types && react-router typegen",
     "typecheck": "npm run typegen && tsc -b",

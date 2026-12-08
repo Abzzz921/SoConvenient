@@ -41,8 +41,8 @@
         {
           "binding": "DB",
           "database_name": "soconvenient-production",
-          // Replace with the ID printed by: npx wrangler d1 create soconvenient-production
-          "database_id": "PASTE_PRODUCTION_D1_DATABASE_ID",
+          // Created 8 Dec 2026 (Western Europe). Not a secret.
+          "database_id": "fffec7bf-c705-41bf-981d-aadf96ecc6b3",
           "migrations_dir": "migrations"
         }
       ],

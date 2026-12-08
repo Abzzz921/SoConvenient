@@ -80,52 +80,40 @@ D1 and a Stripe test double), a production build and `wrangler deploy --dry-run`
 
 ## Deploying to Cloudflare
 
-Nothing has been deployed. These steps create billable-capable resources on your Cloudflare account, so run them
-yourself when you are ready. Use `staging` first, then repeat with `production`.
+Deployment is automatic: every push to `main` on GitHub is built and deployed by Cloudflare Workers Builds to the
+`soconvenient` Worker (https://soconvenient.administrator-946.workers.dev), using the production database
+`soconvenient-production` and bucket `soconvenient-production`. No Wrangler commands are needed for a normal release.
 
-1. Sign in: `npx wrangler login`.
-2. Create the database and bucket:
-   ```powershell
-   npx wrangler d1 create soconvenient-staging
-   npx wrangler r2 bucket create soconvenient-staging
-   ```
-3. Paste the database ID that the first command prints into `wrangler.jsonc`, replacing `PASTE_STAGING_D1_DATABASE_ID`.
-4. Apply the schema: `npm run db:migrate:staging`.
-5. Set secrets (you are prompted for each value; they are never written to the repository):
-   ```powershell
-   npx wrangler secret put STRIPE_SECRET_KEY --env staging
-   npx wrangler secret put STRIPE_WEBHOOK_SECRET --env staging
-   npx wrangler secret put RESEND_API_KEY --env staging
-   npx wrangler secret put EMAIL_FROM --env staging
-   npx wrangler secret put APP_URL --env staging
-   ```
-6. Build and deploy:
-   ```powershell
-   $env:CLOUDFLARE_ENV = "staging"; npm run build; npx wrangler deploy
-   ```
-7. Create the first administrator: `npm run admin:create -- you@example.com --env staging --url https://<staging-address>`.
+What a build does:
 
-For production use `soconvenient-production`, `PASTE_PRODUCTION_D1_DATABASE_ID`, `--env production`,
-`npm run db:migrate:production` and `$env:CLOUDFLARE_ENV = "production"`. Use live Stripe keys only in production.
+1. `npm run build` — builds the production environment (Workers Builds sets `WORKERS_CI`, which selects
+   `env.production` in `wrangler.jsonc`; a `CLOUDFLARE_ENV` build variable overrides it).
+2. `npm run deploy` — applies any new database migrations (`migrations/`, additive only) and then deploys.
+   If a migration fails, nothing is deployed.
 
-The environment is chosen when building (`CLOUDFLARE_ENV`), not when deploying: run `npx wrangler deploy` without `--env`.
+Workers Builds settings (Cloudflare dashboard → Workers & Pages → soconvenient → Settings → Build):
 
-### Deploying from GitHub (Workers Builds)
+| Setting | Value |
+| --- | --- |
+| Git repository | `Abzzz921/SoConvenient`, production branch `main` |
+| Build command | `npm run build` |
+| Deploy command | `npm run deploy` |
+| Non-production branch builds | Off |
+| API token | Needs Account → D1 → Edit in addition to the Workers permissions, so migrations can run |
 
-Instead of step 6, Cloudflare can build and deploy on every push. Do steps 1–5 first, and commit the database ID
-you pasted into `wrangler.jsonc` (an ID is not a secret).
+Node 22 comes from `.node-version`. Database and bucket IDs live in `wrangler.jsonc` (they are not secrets).
+Secrets are never committed: set them in the dashboard (Settings → Variables and Secrets) or with
+`npx wrangler secret put NAME --env production`. Names: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+`RESEND_API_KEY`, `EMAIL_FROM`, `APP_URL`. Until they are set, payments and email stay off and the site says so.
 
-1. Cloudflare dashboard → Workers & Pages → Create → Import a repository → choose this repository.
-2. Settings → Build:
-   - Build command: `npm run build`
-   - Deploy command: `npx wrangler deploy`
-   - Build variables: `CLOUDFLARE_ENV` = `staging` (Node 22 is picked up from `.node-version`)
-   - Non-production branch builds: off, so other branches never deploy against the staging database
-3. Production branch: `main` for the staging Worker. For production, import the repository a second time with
-   `CLOUDFLARE_ENV` = `production` and a separate branch (for example `production`) that you push to only when releasing.
+First administrator on the live site (run once, from this folder):
 
-Builds do not change the database. Apply new migrations yourself before pushing code that needs them
-(`npm run db:migrate:staging` / `npm run db:migrate:production`); migrations only add, so this order is safe.
+```powershell
+npm run admin:create -- you@example.com --env production --url https://soconvenient.administrator-946.workers.dev
+```
+
+The `staging` environment in `wrangler.jsonc` is unused. To add one later, create `soconvenient-staging` D1/R2,
+paste the ID, and connect a second Worker with the build variable `CLOUDFLARE_ENV` = `staging`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm run check` on every push and pull request. It needs no secrets
 and deploys nothing.
@@ -160,7 +148,7 @@ Create a Resend account, verify the sending domain, and set `RESEND_API_KEY` and
 Checkout stays closed until every item is settled; the administration dashboard (Settings and launch) shows the
 live state and enforces it.
 
-- [ ] Stripe live keys and webhook secret set; a real test-mode payment, refund and provider transfer run on staging
+- [ ] Stripe live keys and webhook secret set; a real test-mode payment, refund and provider transfer run in Stripe test mode
 - [ ] Resend configured; verification and password-reset emails received
 - [ ] Terms, privacy notice and cancellation policy written by the founder and published (Settings → Policy documents)
 - [ ] Launch confirmations recorded by the founder: terms, privacy/ICO, cancellations, insurance, tax/VAT, retail agent model
