@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // Top level = local development. Real resources live under env.staging / env.production.
+  // No resource IDs are committed: create the D1 databases and paste their IDs where marked (see README).
+  "name": "soconvenient",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "upload_source_maps": true,
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    "APP_ENV": "development",
+    "POSTCODE_LOOKUP_URL": "https://api.postcodes.io"
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "soconvenient-local", "database_id": "local", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "soconvenient-local" }],
+  "env": {
+    "staging": {
+      "name": "soconvenient-staging",
+      "vars": { "APP_ENV": "staging", "POSTCODE_LOOKUP_URL": "https://api.postcodes.io" },
+      "triggers": { "crons": ["* * * * *"] },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "soconvenient-staging",
+          // Replace with the ID printed by: npx wrangler d1 create soconvenient-staging
+          "database_id": "PASTE_STAGING_D1_DATABASE_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "soconvenient-staging" }]
+    },
+    "production": {
+      "name": "soconvenient",
+      "vars": { "APP_ENV": "production", "POSTCODE_LOOKUP_URL": "https://api.postcodes.io" },
+      "triggers": { "crons": ["* * * * *"] },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "soconvenient-production",
+          // Replace with the ID printed by: npx wrangler d1 create soconvenient-production
+          "database_id": "PASTE_PRODUCTION_D1_DATABASE_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "soconvenient-production" }]
+    }
+  }
+}

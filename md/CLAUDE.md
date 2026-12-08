@@ -1,0 +1,43 @@
+# SoConvenient — build instructions
+
+## Mission
+Build SoConvenient from the empty repository into a complete, working, full-stack web MVP. This is a real marketplace for services across the UK and local retail shopping/delivery, not a landing page, prototype or demonstration. Deliver the customer website, service provider portal, shopper/driver portal, administrative dashboard and all supporting backend functionality together. MVP means limited scope, not compromised quality.
+
+Read `md/SPECIFICATION.md` and `md/ACCEPTANCE.md` in full before writing code. The documents in `md/` are the founder's source of truth. If Claude Code is started from the project root, create a small root `CLAUDE.md` importing `@md/CLAUDE.md` (avoid self-imports); keep the original documents intact. The application itself belongs in the repository root, not in `md/`.
+
+## Non-negotiable: no demo or fake data
+- Never ship seeded or hardcoded customers, providers, drivers, bookings, orders, messages, ratings, reviews, testimonials, transactions, earnings, sales figures or invented statistics. No demo account, default admin password, fabricated provider availability, fake GPS or simulated payments in the product. No sample orders or fake marketing claims.
+- Real service categories, factual store/product catalogue content, original artwork and licensed decorative imagery are permitted. Catalogue records must not imply a commercial partnership, verified stock or current price without evidence. If an accurate price or product image cannot be sourced lawfully, keep the item unpublished or omit that image; do not invent factual product information. No copying protected product photographs without permission/licence.
+- Every visible action, form, filter, screen and dashboard metric must actually work against persistent storage and real application logic. Do not expose dead buttons, placeholder pages, TODO functionality, mocked endpoints, hardcoded success or pretend integrations. Show designed empty, loading, failure and unavailable states based on real conditions. Empty operational data is correct at launch.
+- Test fixtures and synthetic accounts/transactions are allowed only inside isolated automated test environments, never in the normal application database or public UI. Test payment credentials and test objects must be isolated from production. Clean up test data after testing.
+- Where real external credentials, service activation or founder-approved configuration are missing, implement the actual integration and fail closed with a truthful, useful status. Never substitute mock success or claim an untested external flow works. Document precisely what remains for activation. No fabricated secrets, account IDs, database IDs, domains or external service responses.
+
+## Design mandate
+Original, premium, Apple-level simplicity and polish; do not clone or borrow another company's interface, branding or visual identity. Give SoConvenient its own identity. Design the logo, brand system, artwork, typography, icons, motion and responsive layouts independently. Create a distinctive, memorable customer experience and purposeful, polished operational portals. Make the site feel trustworthy through clarity and excellent usability, not invented social proof. Avoid generic template layouts, excessive gradients, decorative clutter, oversized empty marketing sections and gratuitous animations. Use restrained, accessible motion and a cohesive design system. Invest in memorable original visual work; SVG illustration and properly licensed imagery are valid. Source online assets only where useful, verify commercial usage rights and record source/licence/attribution in an asset manifest. Do not pay for assets, services or tools without approval.
+
+## Technical direction
+- Mandatory: React + TypeScript deployed on Cloudflare Workers. Mobile-first responsive web application; native apps are not part of this MVP.
+- Recommended implementation: React Router framework mode with SSR, Vite and the official Cloudflare Vite plugin; Tailwind CSS or a maintainable bespoke CSS system; Cloudflare D1 (relational source of truth), R2 (uploads/media) and Wrangler. Use KV only for a demonstrated cache need, never for authoritative booking, payment or permission state. Prefer a single deployable application and modular code over multiple services or unnecessary infrastructure.
+- Use a Workers-compatible, maintained authentication implementation and Stripe Connect integration. Verify runtime compatibility and current official docs; choose stable dependency versions and lock them. Do not introduce a separate always-on Node/Flask server or another paid database. No external SaaS unless genuinely necessary. Alternative libraries are allowed when technically justified, compatible with Workers and cost-conscious; keep the mandatory architecture.
+- All roles share a secure backend with server-side authorization, server-validated inputs, reliable state transitions, migrations, audit trails and real payment reconciliation. Store money as integer GBP pence. Make critical writes atomic and idempotent.
+- Use standard browser geolocation (opt-in), supported address/route data and polling where sufficient; don't add costly real-time infrastructure solely for appearance. No paid maps calls by default. Do not mislabel straight-line distance as driving time.
+
+## Autonomous execution and cost discipline
+1. Inspect the repository and existing tool permissions, then read all three specifications. Preserve unrelated files. Build at the project root. Initialise local Git if needed; ignore secrets, dependencies, local databases and generated caches.
+2. Make a short internal implementation plan and proceed directly. Prioritise vertical slices across all four user-facing areas and the real backend. Build foundation, auth/roles/database, services, shopping, payments, operations, then polish and verify. Don't stop at scaffolding, a plan, screenshots or frontend mockups.
+3. Use reasonable engineering and visual defaults without asking the founder to choose libraries, colours, layouts or implementation details. Do not change confirmed commercial rules. Treat unconfirmed business prices, payouts and launch policies as admin-controlled configuration with safe unconfigured states, not invented decisions.
+4. Use online resources selectively for official documentation, factual catalogue information and permitted artwork. Avoid broad research, repeated explanations, redundant agents, repeated full builds and context bloat. Batch related changes, reuse components and test affected areas. Do not reduce required quality to save tokens.
+5. Keep a concise local progress/checkpoint log and small coherent Git commits where identity/config permits. Run automated checks as you go; fix defects rather than merely listing them. Use browser-based verification of the actual rendered site at desktop and mobile widths, including all roles and key journeys.
+6. Never expose secrets, weaken security, globally bypass permissions, make paid purchases, send real customer messages, charge real money, provision billable resources or deploy publicly without explicit authorization. Do not push to a remote repository unless authorized. Local development and tests are the default. If external access is unavailable, continue all independent work, finish the real integration code, and document the exact activation steps instead of blocking the build.
+7. Deliver source code, lockfile, migrations, assets and asset licences, local setup, secure first-admin provisioning, test suite, Wrangler configuration and concise README with precise development/deployment/credential instructions. Provide a final factual completion report mapped to `md/ACCEPTANCE.md`; clearly identify anything not verified or blocked. No claim of a live or production-ready system without evidence.
+
+## Official implementation references
+Use current versions of these official resources as needed; verify compatibility instead of blindly copying old snippets.
+- Cloudflare React Router: https://developers.cloudflare.com/workers/framework-guides/web-apps/react-router/
+- Cloudflare React + Vite: https://developers.cloudflare.com/workers/framework-guides/web-apps/react/
+- Cloudflare D1: https://developers.cloudflare.com/d1/
+- Cloudflare R2: https://developers.cloudflare.com/r2/
+- Stripe Connect: https://docs.stripe.com/connect
+- Stripe webhooks: https://docs.stripe.com/webhooks
+
+The specification defines the product, not a fixed design template or exhaustive schema. Own the implementation choices and finish the work to the acceptance criteria.

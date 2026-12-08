@@ -1,0 +1,9 @@
+# Copy to .dev.vars for local development. Names only — never commit real values.
+# Stripe (test-mode keys locally; live keys only as Wrangler secrets in production)
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+# Transactional email (Resend HTTP API). Leave empty to keep email flows disabled.
+RESEND_API_KEY=
+EMAIL_FROM=
+# Optional: public origin used in emails and payment redirects (defaults to the request origin)
+APP_URL=

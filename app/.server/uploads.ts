@@ -1,0 +1,114 @@
+// R2 uploads. Public media (catalogue, listing and profile images) is served from /media/*.
+// Everything else is private and served from /files/* only after an access check.
+import { AppError, all, bad, can, forbidden, notFound, one, randomToken, rateLimit, run, type Ctx } from "./core";
+
+type Kind = "image" | "image_or_pdf";
+const PURPOSES: Record<string, { visibility: "public" | "private"; kind: Kind; staffOnly?: boolean }> = {
+  avatar: { visibility: "public", kind: "image" },
+  listing: { visibility: "public", kind: "image" },
+  product: { visibility: "public", kind: "image", staffOnly: true },
+  document: { visibility: "private", kind: "image_or_pdf" },
+  booking_photo: { visibility: "private", kind: "image" },
+  evidence: { visibility: "private", kind: "image" },
+  receipt: { visibility: "private", kind: "image_or_pdf" },
+  proof: { visibility: "private", kind: "image" },
+  substitution: { visibility: "private", kind: "image" },
+  request: { visibility: "private", kind: "image_or_pdf" },
+};
+const MAX_BYTES = 8 * 1024 * 1024;
+
+/** Identify the file from its leading bytes — the client-supplied type and name are never trusted. */
+function sniff(bytes: Uint8Array): { type: string; ext: string } | null {
+  const b = bytes;
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { type: "image/jpeg", ext: "jpg" };
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { type: "image/png", ext: "png" };
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return { type: "image/webp", ext: "webp" };
+  if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return { type: "application/pdf", ext: "pdf" };
+  return null;
+}
+
+export async function handleUpload(ctx: Ctx, request: Request): Promise<{ key: string; url: string; filename: string }> {
+  const user = ctx.user;
+  if (!user) throw new AppError(401, "Please sign in to continue.");
+  await rateLimit(ctx, `upload:${user.id}`, 60, 3600);
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BYTES + 100_000) throw new AppError(413, "Files can be up to 8 MB.");
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw bad("The upload couldn't be read.");
+  }
+  const purpose = String(form.get("purpose") ?? "");
+  const spec = PURPOSES[purpose];
+  const file = form.get("file");
+  if (!spec || !(file instanceof File)) throw bad("Choose a file to upload.");
+  if (spec.staffOnly && !can(user, "catalogue")) throw forbidden();
+  if (file.size === 0) throw bad("That file is empty.");
+  if (file.size > MAX_BYTES) throw new AppError(413, "Files can be up to 8 MB.");
+  const buffer = await file.arrayBuffer();
+  const detected = sniff(new Uint8Array(buffer.slice(0, 16)));
+  if (!detected || (spec.kind === "image" && detected.type === "application/pdf")) {
+    throw bad(spec.kind === "image" ? "Upload a JPEG, PNG or WebP image." : "Upload a JPEG, PNG, WebP image or a PDF.");
+  }
+  const key = `${spec.visibility}/${purpose}/${user.id}/${randomToken(18)}.${detected.ext}`;
+  await ctx.env.BUCKET.put(key, buffer, { httpMetadata: { contentType: detected.type } });
+  const filename = file.name.replace(/[^\w.\- ]+/g, "_").slice(0, 100) || `upload.${detected.ext}`;
+  await run(ctx.db, "INSERT INTO uploads (key, user_id, purpose, visibility, content_type, size, filename, created_at) VALUES (?,?,?,?,?,?,?,?)", key, user.id, purpose, spec.visibility, detected.type, file.size, filename, ctx.now);
+  return { key, url: fileUrl(key), filename };
+}
+
+export const fileUrl = (key: string) => (key.startsWith("public/") ? `/media/${key.slice(7)}` : `/files/${key.slice(8)}`);
+
+interface UploadRow { key: string; user_id: string; purpose: string; visibility: string; content_type: string; filename: string | null; entity_type: string | null; entity_id: string | null }
+
+async function mayRead(ctx: Ctx, up: UploadRow): Promise<boolean> {
+  const user = ctx.user;
+  if (!user) return false;
+  if (up.user_id === user.id) return true;
+  if (up.purpose === "document") return can(user, "applications");
+  if (up.entity_type === "booking" && up.entity_id) {
+    if (can(user, "bookings.view")) return true;
+    return Boolean(await one(ctx.db, "SELECT 1 FROM bookings WHERE id = ? AND (customer_id = ? OR provider_id = ?)", up.entity_id, user.id, user.id));
+  }
+  if (up.entity_type === "order" && up.entity_id) {
+    if (can(user, "orders.view")) return true;
+    const o = await one<{ customer_id: string; driver_id: string | null }>(ctx.db, "SELECT customer_id, driver_id FROM orders WHERE id = ?", up.entity_id);
+    if (!o) return false;
+    if (o.driver_id === user.id) return true;
+    return o.customer_id === user.id && up.purpose !== "receipt"; // the till receipt is an internal purchasing record
+  }
+  if (up.entity_type === "request" && up.entity_id) {
+    if (can(user, "requests")) return true;
+    return Boolean(await one(ctx.db, "SELECT 1 FROM custom_requests WHERE id = ? AND user_id = ?", up.entity_id, user.id));
+  }
+  return false;
+}
+
+export async function serveFile(ctx: Ctx, key: string): Promise<Response> {
+  const up = await one<UploadRow>(ctx.db, "SELECT * FROM uploads WHERE key = ?", key);
+  if (!up) throw notFound();
+  const isPublic = up.visibility === "public";
+  if (!isPublic && !(await mayRead(ctx, up))) throw notFound(); // 404, not 403: never confirm a private file exists
+  const object = await ctx.env.BUCKET.get(key);
+  if (!object) throw notFound();
+  return new Response(object.body, {
+    headers: {
+      "Content-Type": up.content_type,
+      "Content-Length": String(object.size),
+      "Content-Disposition": `inline; filename="${(up.filename ?? "file").replace(/"/g, "")}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      "Cache-Control": isPublic ? "public, max-age=31536000, immutable" : "private, no-store",
+      ...(isPublic ? {} : { "X-Robots-Tag": "noindex" }),
+    },
+  });
+}
+
+/** Housekeeping: remove files that were uploaded but never attached to anything. */
+export async function purgeOrphanUploads(ctx: Ctx): Promise<void> {
+  const stale = await all<{ key: string }>(ctx.db, "SELECT key FROM uploads WHERE entity_id IS NULL AND created_at < ? LIMIT 50", ctx.now - 86_400_000);
+  for (const s of stale) {
+    await ctx.env.BUCKET.delete(s.key);
+    await run(ctx.db, "DELETE FROM uploads WHERE key = ? AND entity_id IS NULL", s.key);
+  }
+}
