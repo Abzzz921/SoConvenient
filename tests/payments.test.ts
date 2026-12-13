@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { financeExceptions, listLedger, overview } from "../app/.server/admin";
 import { handleApi, runScheduled } from "../app/.server/api";
 import { stripeDouble } from "./stripe-double";
-import { type Client, ORIGIN, addAddress, completeCheckout, openServices, provider, row, rows, signUp, staff, tomorrow, uniq, webhook, zone } from "./helpers";
+import { type Client, ORIGIN, addAddress, completeCheckout, openServices, provider, serviceFor, row, rows, signUp, staff, tomorrow, uniq, webhook, zone } from "./helpers";
 
 let admin: Client;
 beforeAll(async () => {
@@ -17,9 +17,9 @@ async function awaitingPayment(price = "50") {
   const p = await provider(admin, { areas: z.outward, price });
   const customer = await signUp();
   const addressId = await addAddress(customer, z.postcode);
-  const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
+  const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
   const offer = (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id;
-  await p.client.must("booking.offer", { offer_id: offer, accept: true });
+  await p.client.must("booking.offer", { offer_id: offer, accept: true, available: true });
   const { url, paymentId } = await customer.must("booking.pay", { booking_id: id });
   return { p, customer, id, url, paymentId: paymentId as string, sessionId: url.split("/").pop() as string };
 }

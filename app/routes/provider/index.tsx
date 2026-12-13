@@ -1,14 +1,14 @@
-import { useState } from "react";
 import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { listProviderJobs, providerEarnings } from "~/.server/bookings";
+import { unreadNotifications } from "~/.server/comms";
 import { q, userCtx } from "~/.server/load";
-import { getProviderWorkspace, listCategories, listOwnListings } from "~/.server/providers";
+import { applicationCategories, getProviderWorkspace, listOwnListings } from "~/.server/providers";
 import { stripeConfigured } from "~/.server/settings";
 import { Icon } from "~/components/icons";
 import { pageTitle, useRoot } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Check, Choice, Field, FieldError, Notice, PageHead, Panel, Stat, StatusBadge, TextareaField, useLiveRefresh } from "~/components/ui";
-import { fmtDate, fmtDateTime, gbp } from "~/shared/format";
-import { JOB_STATUS, priceLabel, respondBy, type ProviderProfile } from "./shared";
+import { ActionButton, ActionForm, Badge, Notice, PageHead, Panel, Stat, StatusBadge, useLiveRefresh } from "~/components/ui";
+import { fmtDate, fmtDateTime, fmtShort, gbp } from "~/shared/format";
+import { JOB_STATUS, ProviderFields, priceLabel, respondBy, type ProviderProfile } from "./shared";
 
 export async function loader(args: LoaderFunctionArgs) {
   const ctx = await userCtx(args);
@@ -16,16 +16,10 @@ export async function loader(args: LoaderFunctionArgs) {
   const p = ws ? (ws.profile as unknown as ProviderProfile) : null;
 
   if (!ws || !p || p.status === "rejected") {
-    const all = await listCategories(ctx.db, "service", true);
-    const byId = new Map(all.map((c) => [c.id, c]));
-    // Same rule the server enforces: apply per top-level category, plus any individually regulated subcategory.
-    const categories = all
-      .filter((c) => c.active === 1 && (c.parent_id === null || (c.regulated === 1 && byId.get(c.parent_id)?.regulated === 0)))
-      .map((c) => ({ id: c.id, name: c.name, parent: c.parent_id ? (byId.get(c.parent_id)?.name ?? null) : null, regulated: c.regulated === 1, required_checks: c.required_checks }))
-      .sort((a, b) => Number(a.parent != null) - Number(b.parent != null));
+    const categories = await applicationCategories(ctx.db);
     const previous = ws && p
       ? {
-          type: p.type, display_name: p.display_name, legal_name: p.legal_name, company_number: p.company_number, bio: p.bio, phone: p.phone, base_postcode: p.base_postcode,
+          type: p.type, display_name: p.display_name, legal_name: p.legal_name, company_number: p.company_number, bio: p.bio, phone: p.phone, business_address: p.business_address, base_postcode: p.base_postcode,
           uk_wide: p.uk_wide === 1, areas: p.areas.join(", "), reason: p.review_reason, category_ids: ws.categories.map((c) => c.category_id),
         }
       : null;
@@ -35,17 +29,17 @@ export async function loader(args: LoaderFunctionArgs) {
   if (p.status !== "approved") {
     return {
       state: "status" as const, status: p.status, reason: p.review_reason, submitted_at: p.submitted_at,
-      profile: { type: p.type, display_name: p.display_name, legal_name: p.legal_name, company_number: p.company_number, phone: p.phone, base_postcode: p.base_postcode, uk_wide: p.uk_wide === 1, areas: p.areas },
+      profile: { type: p.type, display_name: p.display_name, legal_name: p.legal_name, company_number: p.company_number, phone: p.phone, business_address: p.business_address, base_postcode: p.base_postcode, uk_wide: p.uk_wide === 1, areas: p.areas },
       categories: ws.categories.map((c) => ({ id: c.category_id, name: c.name, status: c.status, regulated: c.regulated === 1, required_checks: c.required_checks })),
       documents: ws.documents.length,
     };
   }
 
-  const [jobs, earnings, listings] = await Promise.all([q(listProviderJobs(ctx)), q(providerEarnings(ctx)), q(listOwnListings(ctx))]);
+  const [jobs, earnings, listings, updates] = await Promise.all([q(listProviderJobs(ctx)), q(providerEarnings(ctx)), q(listOwnListings(ctx)), unreadNotifications(ctx, "/provider")]);
   return {
     state: "dashboard" as const,
-    profile: { display_name: p.display_name, online: p.online === 1, auto_accept: p.auto_accept === 1 },
-    offers: jobs.offers, active: jobs.active.slice(0, 6), activeCount: jobs.active.length, quotesNeeded: jobs.active.filter((j) => j.status === "quote_requested").length,
+    profile: { display_name: p.display_name, online: p.online === 1, hasAddress: Boolean(p.business_address) },
+    updates, offers: jobs.offers, active: jobs.active.slice(0, 6), activeCount: jobs.active.length, quotesNeeded: jobs.offers.filter((o) => o.pricing_type === "quote").length,
     totals: earnings.totals,
     listings: { total: listings.length, published: listings.filter((l) => l.status === "published").length, hidden: listings.filter((l) => l.status === "published" && !l.category_ok).length, suspended: listings.filter((l) => l.status === "suspended").length },
     workingHours: ws.availability.length,
@@ -77,8 +71,6 @@ export default function ProviderHome() {
 // Application ------------------------------------------------------------------------------------------
 function Apply({ d }: { d: Extract<Data, { state: "apply" }> }) {
   const prev = d.previous;
-  const [type, setType] = useState<"individual" | "company">(prev?.type ?? "individual");
-  const chosen = new Set(prev?.category_ids ?? []);
   return (
     <div className="stack stack-l">
       <PageHead title={prev ? "Apply again" : "Offer your services"}
@@ -91,45 +83,7 @@ function Apply({ d }: { d: Extract<Data, { state: "apply" }> }) {
       )}
       <Panel title="Your application">
         <ActionForm action="provider.apply" submit={prev ? "Apply again" : "Submit application"} success="Application submitted." disabled={d.categories.length === 0}>
-          <fieldset>
-            <legend>Who is applying?</legend>
-            <div className="choices">
-              <Choice name="type" value="individual" title="An individual" checked={type === "individual"} onChange={() => setType("individual")}>Sole trader or self-employed</Choice>
-              <Choice name="type" value="company" title="A company" checked={type === "company"} onChange={() => setType("company")}>A registered business</Choice>
-            </div>
-          </fieldset>
-          <div className="fields-2">
-            <Field label="Name shown to customers" name="display_name" maxLength={80} required defaultValue={prev?.display_name ?? ""} />
-            <Field label={type === "company" ? "Registered company name" : "Your full legal name"} name="legal_name" maxLength={120} required defaultValue={prev?.legal_name ?? ""} hint="Not shown on your public profile." />
-          </div>
-          {type === "company" && <Field label="Company registration number" name="company_number" maxLength={20} required defaultValue={prev?.company_number ?? ""} />}
-          <div className="fields-2">
-            <Field label="Contact phone" name="phone" type="tel" autoComplete="tel" required defaultValue={prev?.phone ?? ""} hint="Shared with a customer only while their booking with you is active." />
-            <Field label="Base postcode" name="base_postcode" autoComplete="postal-code" maxLength={10} required defaultValue={prev?.base_postcode ?? ""} hint="Used to find requests near you. Never shown publicly." />
-          </div>
-          <TextareaField label="About you and your work" name="bio" maxLength={1500} defaultValue={prev?.bio ?? ""} hint="Optional. Shown on your public profile once you're approved." />
-          <fieldset className="stack stack-s">
-            <legend>Where do you work?</legend>
-            <Check name="uk_wide" defaultChecked={prev?.uk_wide ?? false}>I can take work anywhere in the UK</Check>
-            <Field label="Postcode areas you cover" name="areas" maxLength={600} defaultValue={prev?.areas ?? ""} placeholder="RM, IG11, E6" hint="Separate areas with commas. Needed unless you work UK-wide." />
-          </fieldset>
-          <fieldset>
-            <legend>Which services do you want to offer?</legend>
-            {d.categories.length === 0 ? <Notice tone="warn">No service categories are open for applications at the moment.</Notice> : (
-              <div className="grid cols-2" style={{ "--gap": "12px" } as React.CSSProperties}>
-                {d.categories.map((c) => (
-                  <label key={c.id} className="check">
-                    <input type="checkbox" name="category_ids[]" value={c.id} defaultChecked={chosen.has(c.id)} />
-                    <span>
-                      {c.parent ? `${c.parent} › ${c.name}` : c.name}
-                      {c.regulated && <span className="small muted" style={{ display: "block" }}>Regulated{c.required_checks ? ` — checks required: ${c.required_checks}` : " — evidence is checked before approval"}</span>}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            )}
-            <FieldError name="category_ids" />
-          </fieldset>
+          <ProviderFields categories={d.categories} prev={prev} />
           <p className="small muted">Staff review your application and each category separately before anything goes live. After you apply you can upload supporting documents such as ID, insurance and qualifications.</p>
         </ActionForm>
       </Panel>
@@ -161,10 +115,11 @@ function ApplicationStatus({ d }: { d: Extract<Data, { state: "status" }> }) {
         <Panel title="What you sent">
           <dl className="dl">
             <dt>Applying as</dt><dd>{d.profile.type === "company" ? "A company" : "An individual"}</dd>
-            <dt>Public name</dt><dd>{d.profile.display_name}</dd>
+            <dt>Trading name</dt><dd>{d.profile.display_name}</dd>
             <dt>Legal name</dt><dd>{d.profile.legal_name}</dd>
             {d.profile.company_number && <><dt>Company no.</dt><dd>{d.profile.company_number}</dd></>}
             <dt>Phone</dt><dd>{d.profile.phone}</dd>
+            <dt>Business address</dt><dd style={{ whiteSpace: "pre-wrap" }}>{d.profile.business_address || "—"}</dd>
             <dt>Base postcode</dt><dd>{d.profile.base_postcode}</dd>
             <dt>Coverage</dt><dd>{d.profile.uk_wide ? "UK-wide" : d.profile.areas.join(", ") || "—"}</dd>
           </dl>
@@ -199,13 +154,14 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
   const { online } = d.profile;
 
   const todo: Todo[] = [];
-  if (d.quotesNeeded > 0) todo.push({ to: "/provider/jobs", title: `${d.quotesNeeded} customer${d.quotesNeeded === 1 ? " is" : "s are"} waiting for a quote`, sub: "Send your price so they can accept or decline." });
+  if (!d.profile.hasAddress) todo.push({ to: "/provider/profile", title: "Add your business address", sub: "You can't be matched with customers until it's on your profile." });
+  if (d.quotesNeeded > 0) todo.push({ to: "/provider/jobs", title: `${d.quotesNeeded} customer${d.quotesNeeded === 1 ? " is" : "s are"} waiting for a quote`, sub: "Send your price before the request expires." });
   if (d.categories.approved === 0) todo.push({ to: "/provider/profile", title: "No approved service category", sub: d.categories.pending > 0 ? "Your category requests are still being reviewed. You can't publish listings until one is approved." : "Request a category on your profile to start listing." });
   if (d.categories.expired > 0) todo.push({ to: "/provider/profile", title: `${d.categories.expired} category approval${d.categories.expired === 1 ? " has" : "s have"} expired`, sub: "Listings in those categories are hidden until current evidence is reviewed." });
   if (d.documentsRejected > 0) todo.push({ to: "/provider/profile#documents", title: `${d.documentsRejected} document${d.documentsRejected === 1 ? " wasn't" : "s weren't"} accepted`, sub: "Read the reviewer's note and upload a replacement." });
   if (d.listings.suspended > 0) todo.push({ to: "/provider/listings", title: `${d.listings.suspended} listing${d.listings.suspended === 1 ? " is" : "s are"} suspended`, sub: "Suspended by SoConvenient — see the note on the listing." });
   if (d.listings.hidden > 0) todo.push({ to: "/provider/listings", title: `${d.listings.hidden} published listing${d.listings.hidden === 1 ? " is" : "s are"} hidden`, sub: "The category approval is missing or has expired." });
-  if (d.listings.published === 0 && d.categories.approved > 0) todo.push({ to: "/provider/listings", title: d.listings.total === 0 ? "Create your first listing" : "Publish a listing", sub: "Customers can only find and book published listings." });
+  if (d.listings.published === 0 && d.categories.approved > 0) todo.push({ to: "/provider/listings", title: d.listings.total === 0 ? "Create your first listing" : "Publish a listing", sub: "You're only offered work for services you've published." });
   if (d.workingHours === 0) todo.push({ to: "/provider/availability", title: "Set your working hours", sub: "Scheduled bookings are only matched to you inside your working hours." });
   if (!d.stripe.configured) todo.push({ to: "/provider/earnings", title: "Payouts aren't available yet", sub: "SoConvenient hasn't connected its payment account, so Stripe onboarding can't start." });
   else if (!d.stripe.transfers) todo.push({ to: "/provider/earnings", title: d.stripe.started ? "Finish Stripe onboarding" : "Set up payouts", sub: "Your share can't be paid out until your Stripe account can receive transfers." });
@@ -220,7 +176,7 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
           </ActionButton>
         </>} />
       {!servicesOpen && <Notice tone="warn">Service bookings aren't open on SoConvenient yet, so customers can't book or pay. You can get your listings, hours and payouts ready in the meantime.</Notice>}
-      {!online && <Notice>You're offline, so ASAP and urgent requests aren't offered to you. Scheduled bookings still use your working hours.</Notice>}
+      {!online && <Notice>You're offline, so instant and emergency requests aren't offered to you. Scheduled bookings still use your working hours.</Notice>}
 
       <div className="stats">
         <Stat value={d.offers.length} label="Offers waiting" to="/provider/jobs" alert={d.offers.length > 0} />
@@ -235,10 +191,24 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
             {d.offers.map((o) => (
               <Link key={o.offer_id} className="rowlink" to={`/provider/jobs/${o.booking_id}`}>
                 <div className="stack stack-s grow">
-                  <div className="row row-s"><span className="strong">{o.title}</span>{o.urgent === 1 && <Badge tone="orange">Urgent</Badge>}</div>
+                  <div className="row row-s"><span className="strong">{o.title}</span>{o.urgent === 1 && <Badge tone="orange">Emergency</Badge>}</div>
                   <span className="small muted">{o.timing === "asap" ? "As soon as possible" : fmtDateTime(o.start_at)} · {o.area} · {priceLabel(o.pricing_type, o.unit_price_pence)}</span>
                   <span className="small strong">Respond by {respondBy(o.expires_at, d.now)}</span>
                 </div>
+                <Icon name="chevron-right" size={18} className="chev" />
+              </Link>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {d.updates.length > 0 && (
+        <Panel title="Latest updates" flush actions={<ActionButton action="notifications.read" body={{ id: null }} className="btn btn-ghost btn-s" success="Marked as read.">Mark all read</ActionButton>}>
+          <div className="rows">
+            {d.updates.map((n) => (
+              <Link key={n.id} className="rowlink" to={n.link ?? "/provider/jobs"}>
+                <div className="stack stack-s grow"><span className="strong">{n.title}</span>{n.body && <span className="small muted">{n.body}</span>}</div>
+                <span className="tiny muted nowrap">{fmtShort(n.created_at)}</span>
                 <Icon name="chevron-right" size={18} className="chev" />
               </Link>
             ))}
@@ -266,7 +236,7 @@ function Dashboard({ d }: { d: Extract<Data, { state: "dashboard" }> }) {
               <Link key={j.id} className="rowlink" to={`/provider/jobs/${j.id}`}>
                 <div className="stack stack-s grow">
                   <span className="strong">{j.title ?? "Service booking"}</span>
-                  <span className="small muted">{j.timing === "asap" && ["quote_requested", "quoted", "accepted"].includes(j.status) ? "As soon as possible" : fmtDateTime(j.start_at)} · {j.area}</span>
+                  <span className="small muted">{j.timing === "asap" && j.status === "accepted" ? "As soon as possible" : fmtDateTime(j.start_at)} · {j.area}</span>
                 </div>
                 <StatusBadge status={j.status} labels={JOB_STATUS} />
                 <Icon name="chevron-right" size={18} className="chev" />

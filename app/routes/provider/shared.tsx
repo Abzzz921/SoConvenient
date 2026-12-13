@@ -1,22 +1,20 @@
 // Pieces shared by the provider and shopper/driver portals. Client-safe: types and presentation only, no server imports.
 import { useState } from "react";
 import { useRoot } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, Field, FieldError, Panel, SelectField, Uploader } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, Check, Choice, Field, FieldError, Notice, Panel, SelectField, TextareaField, Uploader } from "~/components/ui";
 import { fileUrl, fmtDate, fmtShort, fmtTime, gbp, label } from "~/shared/format";
 
 /** The provider's own profile row as stored (see `getProviderWorkspace`). */
 export interface ProviderProfile {
-  user_id: string; type: "individual" | "company"; display_name: string; legal_name: string; company_number: string | null; bio: string | null; phone: string;
+  user_id: string; type: "individual" | "company"; display_name: string; legal_name: string; company_number: string | null; bio: string | null; phone: string; business_address: string | null;
   base_postcode: string; uk_wide: number; areas: string[]; status: "pending" | "approved" | "rejected" | "suspended"; review_reason: string | null;
-  online: number; auto_accept: number; avatar_key: string | null;
+  online: number; avatar_key: string | null;
   stripe_account_id: string | null; stripe_details_submitted: number; stripe_transfers_enabled: number; stripe_payouts_enabled: number;
   submitted_at: number; reviewed_at: number | null;
 }
 
 /** Booking statuses worded for the person doing the work. */
 export const JOB_STATUS: Record<string, string> = {
-  quote_requested: "Quote needed",
-  quoted: "Quote sent",
   accepted: "Awaiting customer payment",
   confirmed: "Confirmed",
   en_route: "On the way",
@@ -29,6 +27,61 @@ export const JOB_STATUS: Record<string, string> = {
 export function priceLabel(pricingType: string, pence: number | null): string {
   if (pricingType === "quote" || pence == null) return "Priced by quote";
   return pricingType === "hourly" ? `${gbp(pence)} per hour` : gbp(pence);
+}
+
+/** Used on the application and the profile, so both say the same thing about where this is shown. */
+export const ADDRESS_HINT = "Your registered office, or where you run your business from. By law a customer must see this before paying, so it's shown only to customers whose booking you've confirmed.";
+export interface ApplicationCategory { id: string; name: string; parent: string | null; regulated: boolean; required_checks: string | null }
+export interface ApplicationValues { type: "individual" | "company"; display_name: string; legal_name: string; company_number: string | null; bio: string | null; phone: string; business_address: string | null; base_postcode: string; uk_wide: boolean; areas: string; category_ids: string[] }
+
+/** The provider application fields: used by providers applying and by staff setting a provider up for them. */
+export function ProviderFields({ categories, prev, staff = false }: { categories: ApplicationCategory[]; prev?: ApplicationValues | null; staff?: boolean }) {
+  const [type, setType] = useState<"individual" | "company">(prev?.type ?? "individual");
+  const chosen = new Set(prev?.category_ids ?? []);
+  return (
+    <>
+    <fieldset>
+      <legend>Who is applying?</legend>
+      <div className="choices">
+        <Choice name="type" value="individual" title="An individual" checked={type === "individual"} onChange={() => setType("individual")}>Sole trader or self-employed</Choice>
+        <Choice name="type" value="company" title="A company" checked={type === "company"} onChange={() => setType("company")}>A registered business</Choice>
+      </div>
+    </fieldset>
+    <div className="fields-2">
+      <Field label="Trading name" name="display_name" maxLength={80} required defaultValue={prev?.display_name ?? ""} />
+      <Field label={type === "company" ? "Registered company name" : staff ? "Full legal name" : "Your full legal name"} name="legal_name" maxLength={120} required defaultValue={prev?.legal_name ?? ""} hint="Shown to a customer only once you've confirmed their booking." />
+    </div>
+    {type === "company" && <Field label="Company registration number" name="company_number" maxLength={20} required defaultValue={prev?.company_number ?? ""} />}
+    <div className="fields-2">
+      <Field label="Contact phone" name="phone" type="tel" autoComplete="tel" required defaultValue={prev?.phone ?? ""} hint="For our team only. Customers reach you through booking messages." />
+      <Field label="Base postcode" name="base_postcode" autoComplete="postal-code" maxLength={10} required defaultValue={prev?.base_postcode ?? ""} hint="Used to find requests near you. Never shown to customers." />
+    </div>
+    <TextareaField label="Business address" name="business_address" maxLength={250} required autoComplete="street-address" defaultValue={prev?.business_address ?? ""} hint={ADDRESS_HINT} style={{ minHeight: 72 }} />
+    <TextareaField label="About you and your work" name="bio" maxLength={1500} defaultValue={prev?.bio ?? ""} hint="Optional. Helps our team review your application and allocate work." />
+    <fieldset className="stack stack-s">
+      <legend>{staff ? "Where they work" : "Where do you work?"}</legend>
+      <Check name="uk_wide" defaultChecked={prev?.uk_wide ?? false}>{staff ? "Takes work anywhere in the UK" : "I can take work anywhere in the UK"}</Check>
+      <Field label="Postcode areas you cover" name="areas" maxLength={600} defaultValue={prev?.areas ?? ""} placeholder="RM, IG11, E6" hint="Separate areas with commas. Needed unless you work UK-wide." />
+    </fieldset>
+    <fieldset>
+      <legend>{staff ? "Services to apply for" : "Which services do you want to offer?"}</legend>
+      {categories.length === 0 ? <Notice tone="warn">No service categories are open for applications at the moment.</Notice> : (
+        <div className="grid cols-2" style={{ "--gap": "12px" } as React.CSSProperties}>
+          {categories.map((c) => (
+            <label key={c.id} className="check">
+              <input type="checkbox" name="category_ids[]" value={c.id} defaultChecked={chosen.has(c.id)} />
+              <span>
+                {c.parent ? `${c.parent} › ${c.name}` : c.name}
+                {c.regulated && <span className="small muted" style={{ display: "block" }}>Regulated{c.required_checks ? ` — checks required: ${c.required_checks}` : " — evidence is checked before approval"}</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      <FieldError name="category_ids" />
+    </fieldset>
+    </>
+  );
 }
 
 /** The real time an offer lapses; includes the date only when it isn't soon. */

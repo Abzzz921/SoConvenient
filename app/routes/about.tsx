@@ -30,11 +30,12 @@ export default function About() {
         <section className="stack stack-l">
           <div className="sec-head"><h2>Booking a service</h2><Link className="link" to="/services">Browse services</Link></div>
           <div className="steps-3">
-            <div className="step"><h3>Choose or be matched</h3><p className="soft">Pick a provider's listing yourself, or describe the job and we offer it to approved, available providers, best match first.</p></div>
-            <div className="step"><h3>See the price, then pay</h3><p className="soft">Nothing is charged until a provider has accepted and you choose to pay. Quotes, and any later change to the price, need your approval.</p></div>
+            <div className="step"><h3>Tell us what you need</h3><p className="soft">Choose a service and describe the job. Book for now, for later or as an emergency at a price you agree up front, or ask several providers to quote.</p></div>
+            <div className="step"><h3>We find the provider</h3><p className="soft">An approved provider confirms they're free, or you choose between quotes. You see who they are and the full price before you pay. Nothing is charged until you do.</p></div>
             <div className="step"><h3>Confirm it's done</h3><p className="soft">When the provider marks the work complete you confirm it, or tell us if something isn't right. Then you can leave a review.</p></div>
           </div>
           <dl className="dl">
+            <dt>Who does the work</dt><dd>An independent provider approved by SoConvenient. Their name, business address and any company number are shown before you pay.</dd>
             <dt>Booking fee</dt><dd>None. You pay the provider's price and nothing on top.</dd>
             <dt>Commission</dt><dd>{COMMISSION_PERCENT}%, taken from the provider's price. It's how SoConvenient is paid.</dd>
             <dt>Subscription</dt><dd>None. There are no memberships or sign-up charges.</dd>

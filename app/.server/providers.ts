@@ -1,6 +1,6 @@
-// Provider applications, profiles, listings, availability, public discovery and match eligibility.
+// Provider applications, profiles, listings, availability, service summaries and match eligibility.
 import { londonParts, londonToMs, milesBetween, normalisePostcode, parseMinutes, weekdayOfDate } from "~/shared/format";
-import { AppError, alertStaff, all, areaCovers, auditStmt, bad, conflict, forbidden, like, newId, notFound, one, page, parseJson, run, stmt, type Ctx } from "./core";
+import { AppError, alertStaff, all, areaCovers, auditStmt, bad, conflict, forbidden, newId, notFound, one, parseJson, run, stmt, type Ctx } from "./core";
 import { discardUpload, requireStorage } from "./uploads";
 
 // Postcodes -------------------------------------------------------------------
@@ -45,9 +45,19 @@ export const listCategories = (db: D1Database, kind: "service" | "retail", inclu
   all<CategoryRow>(db, `SELECT * FROM categories WHERE kind = ? ${includeInactive ? "" : "AND active = 1"} ORDER BY sort, name`, kind);
 
 // Applications ----------------------------------------------------------------
+/** What a provider applies for: each top-level service, plus any individually regulated subcategory (e.g. gas). */
+export async function applicationCategories(db: D1Database) {
+  const all = await listCategories(db, "service", true);
+  const byId = new Map(all.map((c) => [c.id, c]));
+  return all
+    .filter((c) => c.active === 1 && (c.parent_id === null || (c.regulated === 1 && byId.get(c.parent_id)?.regulated === 0)))
+    .map((c) => ({ id: c.id, name: c.name, parent: c.parent_id ? (byId.get(c.parent_id)?.name ?? null) : null, regulated: c.regulated === 1, required_checks: c.required_checks }))
+    .sort((a, b) => Number(a.parent != null) - Number(b.parent != null));
+}
+
 export interface ProviderApplication {
   type: "individual" | "company"; display_name: string; legal_name: string; company_number: string | null; bio: string | null;
-  phone: string; base_postcode: string; uk_wide: boolean; areas: string | null; category_ids: string[];
+  phone: string; business_address: string; base_postcode: string; uk_wide: boolean; areas: string | null; category_ids: string[];
 }
 
 async function assertApplicableCategories(ctx: Ctx, ids: string[]) {
@@ -65,7 +75,14 @@ async function assertApplicableCategories(ctx: Ctx, ids: string[]) {
 }
 
 export async function applyProvider(ctx: Ctx, input: ProviderApplication) {
-  const user = ctx.user!;
+  await saveProviderApplication(ctx, ctx.user!.id, input);
+  await alertStaff(ctx, "applications", "New provider application", input.display_name, `/admin/applications/provider/${ctx.user!.id}`);
+  return {};
+}
+
+/** Validate and store a provider application for an account: the provider's own, or one staff set up for them. */
+export async function saveProviderApplication(ctx: Ctx, userId: string, input: ProviderApplication) {
+  const user = { id: userId };
   const geo = await lookupPostcode(ctx, input.base_postcode);
   const areas = parseAreas(input.areas);
   if (!input.uk_wide && areas.length === 0) throw bad("Tell us where you work: add postcode areas or choose UK-wide.", { areas: "Add at least one area." });
@@ -74,16 +91,14 @@ export async function applyProvider(ctx: Ctx, input: ProviderApplication) {
   await assertApplicableCategories(ctx, ids);
   const existing = await one<{ status: string }>(ctx.db, "SELECT status FROM provider_profiles WHERE user_id = ?", user.id);
   if (existing && existing.status !== "rejected") throw bad("You already have a provider application.");
-  const fields = [input.type, input.display_name, input.legal_name, input.company_number, input.bio, input.phone, geo.postcode, geo.lat, geo.lng, input.uk_wide ? 1 : 0, JSON.stringify(areas)] as const;
+  const fields = [input.type, input.display_name, input.legal_name, input.company_number, input.bio, input.phone, input.business_address, geo.postcode, geo.lat, geo.lng, input.uk_wide ? 1 : 0, JSON.stringify(areas)] as const;
   const stmts = [
     existing
-      ? stmt(ctx.db, "UPDATE provider_profiles SET type=?, display_name=?, legal_name=?, company_number=?, bio=?, phone=?, base_postcode=?, lat=?, lng=?, uk_wide=?, areas=?, status='pending', review_reason=NULL, submitted_at=?, updated_at=? WHERE user_id=?", ...fields, ctx.now, ctx.now, user.id)
-      : stmt(ctx.db, "INSERT INTO provider_profiles (type, display_name, legal_name, company_number, bio, phone, base_postcode, lat, lng, uk_wide, areas, submitted_at, updated_at, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ...fields, ctx.now, ctx.now, user.id),
+      ? stmt(ctx.db, "UPDATE provider_profiles SET type=?, display_name=?, legal_name=?, company_number=?, bio=?, phone=?, business_address=?, base_postcode=?, lat=?, lng=?, uk_wide=?, areas=?, status='pending', review_reason=NULL, submitted_at=?, updated_at=? WHERE user_id=?", ...fields, ctx.now, ctx.now, user.id)
+      : stmt(ctx.db, "INSERT INTO provider_profiles (type, display_name, legal_name, company_number, bio, phone, business_address, base_postcode, lat, lng, uk_wide, areas, submitted_at, updated_at, user_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ...fields, ctx.now, ctx.now, user.id),
     ...ids.map((id) => stmt(ctx.db, "INSERT INTO provider_categories (provider_id, category_id) VALUES (?,?) ON CONFLICT(provider_id, category_id) DO UPDATE SET status = CASE WHEN status = 'rejected' THEN 'pending' ELSE status END", user.id, id)),
   ];
   await ctx.db.batch(stmts);
-  await alertStaff(ctx, "applications", "New provider application", input.display_name, `/admin/applications/provider/${user.id}`);
-  return {};
 }
 
 export async function requestCategory(ctx: Ctx, input: { category_id: string }) {
@@ -101,7 +116,18 @@ export const DOCUMENT_KINDS: Record<"provider" | "driver", Record<string, string
 };
 
 export async function addDocument(ctx: Ctx, input: { context: "provider" | "driver"; kind: string; upload_key: string; expires_on: string | null }) {
-  const user = ctx.user!;
+  const id = await storeDocument(ctx, ctx.user!.id, input);
+  await alertStaff(ctx, "applications", "Document submitted for review", DOCUMENT_KINDS[input.context][input.kind], `/admin/applications/${input.context}/${ctx.user!.id}`);
+  return { id };
+}
+
+/**
+ * File a document against a provider or driver. Normally they upload it themselves; staff can also file one they
+ * received directly, in which case the file passes to the provider so they can see what is held about them.
+ */
+export async function storeDocument(ctx: Ctx, ownerId: string, input: { context: "provider" | "driver"; kind: string; upload_key: string; expires_on: string | null }) {
+  const user = { id: ownerId };
+  const uploader = ctx.user!.id;
   if (!(input.kind in DOCUMENT_KINDS[input.context])) throw bad("Choose a document type.", { kind: "Choose a type." });
   const profile = await one(ctx.db, `SELECT 1 FROM ${input.context === "provider" ? "provider_profiles" : "driver_profiles"} WHERE user_id = ?`, user.id);
   if (!profile) throw bad("Submit your application before adding documents.");
@@ -114,11 +140,10 @@ export async function addDocument(ctx: Ctx, input: { context: "provider" | "driv
     if (expires < ctx.now) throw bad("This document has already expired.", { expires_on: "Already expired." });
   }
   const id = newId("doc");
-  const claimed = await run(ctx.db, "UPDATE uploads SET entity_type = 'document', entity_id = ? WHERE key = ? AND user_id = ? AND purpose = 'document' AND entity_id IS NULL", id, input.upload_key, user.id);
+  const claimed = await run(ctx.db, "UPDATE uploads SET entity_type = 'document', entity_id = ?, user_id = ? WHERE key = ? AND user_id = ? AND purpose = 'document' AND entity_id IS NULL", id, user.id, input.upload_key, uploader);
   if (!claimed) throw bad("Upload the file again.", { upload_key: "Upload required." });
   await run(ctx.db, "INSERT INTO documents (id, user_id, context, kind, upload_key, expires_at, created_at) VALUES (?,?,?,?,?,?,?)", id, user.id, input.context, input.kind, input.upload_key, expires, ctx.now);
-  await alertStaff(ctx, "applications", "Document submitted for review", DOCUMENT_KINDS[input.context][input.kind], `/admin/applications/${input.context}/${user.id}`);
-  return { id };
+  return id;
 }
 const MAX_DOCUMENTS = 40;
 
@@ -153,7 +178,7 @@ export async function removeDocument(ctx: Ctx, input: { id: string }) {
   return {};
 }
 
-export async function updateProviderProfile(ctx: Ctx, input: { display_name: string; bio: string | null; phone: string; base_postcode: string; uk_wide: boolean; areas: string | null; avatar_key: string | null }) {
+export async function updateProviderProfile(ctx: Ctx, input: { display_name: string; bio: string | null; phone: string; business_address: string; base_postcode: string; uk_wide: boolean; areas: string | null; avatar_key: string | null }) {
   const user = ctx.user!;
   const current = await one<{ status: string; base_postcode: string; lat: number | null; lng: number | null; avatar_key: string | null }>(ctx.db, "SELECT status, base_postcode, lat, lng, avatar_key FROM provider_profiles WHERE user_id = ?", user.id);
   if (!current) throw notFound();
@@ -168,8 +193,8 @@ export async function updateProviderProfile(ctx: Ctx, input: { display_name: str
     if (!ok) throw bad("Upload the image again.");
     avatar = input.avatar_key;
   }
-  await run(ctx.db, "UPDATE provider_profiles SET display_name=?, bio=?, phone=?, base_postcode=?, lat=?, lng=?, uk_wide=?, areas=?, avatar_key=?, updated_at=? WHERE user_id=?",
-    input.display_name, input.bio, input.phone, geo.postcode, geo.lat, geo.lng, input.uk_wide ? 1 : 0, JSON.stringify(areas), avatar, ctx.now, user.id);
+  await run(ctx.db, "UPDATE provider_profiles SET display_name=?, bio=?, phone=?, business_address=?, base_postcode=?, lat=?, lng=?, uk_wide=?, areas=?, avatar_key=?, updated_at=? WHERE user_id=?",
+    input.display_name, input.bio, input.phone, input.business_address, geo.postcode, geo.lat, geo.lng, input.uk_wide ? 1 : 0, JSON.stringify(areas), avatar, ctx.now, user.id);
   // A replaced photo is deleted, not left behind in storage.
   if (current.avatar_key && current.avatar_key !== avatar) await discardUpload(ctx, current.avatar_key);
   return {};
@@ -187,10 +212,9 @@ export async function removeProviderAvatar(ctx: Ctx) {
   return { removed: changed > 0 };
 }
 
-export async function setProviderFlags(ctx: Ctx, input: { online?: boolean; auto_accept?: boolean }) {
+export async function setProviderFlags(ctx: Ctx, input: { online: boolean }) {
   const user = ctx.user!;
-  if (input.online !== undefined) await run(ctx.db, "UPDATE provider_profiles SET online = ?, updated_at = ? WHERE user_id = ?", input.online ? 1 : 0, ctx.now, user.id);
-  if (input.auto_accept !== undefined) await run(ctx.db, "UPDATE provider_profiles SET auto_accept = ?, updated_at = ? WHERE user_id = ?", input.auto_accept ? 1 : 0, ctx.now, user.id);
+  await run(ctx.db, "UPDATE provider_profiles SET online = ?, updated_at = ? WHERE user_id = ?", input.online ? 1 : 0, ctx.now, user.id);
   return {};
 }
 
@@ -228,7 +252,7 @@ export async function removeBlock(ctx: Ctx, input: { id: string }) {
 export interface ListingInput {
   id: string | null; category_id: string; title: string; description: string; pricing_type: "fixed" | "hourly" | "quote";
   price_pence: number | null; min_minutes: number | null; duration_minutes: number; urgent_available: boolean; urgent_price_pence: number | null;
-  allow_manual: boolean; allow_auto: boolean; image_key: string | null;
+  image_key: string | null;
 }
 
 /**
@@ -260,7 +284,6 @@ export async function saveListing(ctx: Ctx, input: ListingInput) {
   const user = ctx.user!;
   if (!(await categoryApproval(ctx, user.id, input.category_id))) throw bad("You aren't approved for that category yet.", { category_id: "Not approved for this category." });
   if (input.pricing_type !== "quote" && !input.price_pence) throw bad("Enter your price.", { price_gbp: "Required." });
-  if (!input.allow_manual && !input.allow_auto) throw bad("Allow at least one booking method.");
   if (input.duration_minutes < 15 || input.duration_minutes > 24 * 60) throw bad("Typical duration must be between 15 minutes and 24 hours.", { duration_minutes: "15 minutes to 24 hours." });
   if (input.pricing_type === "hourly" && input.min_minutes != null && (input.min_minutes < 30 || input.min_minutes % 30 !== 0)) throw bad("Minimum duration must be in half-hour steps.", { min_hours: "Use half-hour steps." });
   const price = input.pricing_type === "quote" ? null : input.price_pence;
@@ -274,14 +297,14 @@ export async function saveListing(ctx: Ctx, input: ListingInput) {
     if (existing.status === "suspended") throw forbidden("This listing has been suspended by SoConvenient. Contact support.");
     if (existing.archived_at != null) throw conflict("This listing is archived. Restore it before editing.");
     previousImage = existing.image_key;
-    await run(ctx.db, "UPDATE listings SET category_id=?, title=?, description=?, pricing_type=?, price_pence=?, min_minutes=?, duration_minutes=?, urgent_available=?, urgent_price_pence=?, allow_manual=?, allow_auto=?, updated_at=? WHERE id=?",
-      input.category_id, input.title, input.description, input.pricing_type, price, minMinutes, input.duration_minutes, input.urgent_available ? 1 : 0, urgentPrice, input.allow_manual ? 1 : 0, input.allow_auto ? 1 : 0, ctx.now, id);
+    await run(ctx.db, "UPDATE listings SET category_id=?, title=?, description=?, pricing_type=?, price_pence=?, min_minutes=?, duration_minutes=?, urgent_available=?, urgent_price_pence=?, updated_at=? WHERE id=?",
+      input.category_id, input.title, input.description, input.pricing_type, price, minMinutes, input.duration_minutes, input.urgent_available ? 1 : 0, urgentPrice, ctx.now, id);
   } else {
     const owned = await one<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM listings WHERE provider_id = ?", user.id);
     if ((owned?.n ?? 0) >= MAX_LISTINGS) throw bad(`You can have up to ${MAX_LISTINGS} listings. Edit or reuse an existing one.`);
     id = newId("lst");
-    await run(ctx.db, "INSERT INTO listings (id, provider_id, category_id, title, description, pricing_type, price_pence, min_minutes, duration_minutes, urgent_available, urgent_price_pence, allow_manual, allow_auto, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-      id, user.id, input.category_id, input.title, input.description, input.pricing_type, price, minMinutes, input.duration_minutes, input.urgent_available ? 1 : 0, urgentPrice, input.allow_manual ? 1 : 0, input.allow_auto ? 1 : 0, ctx.now, ctx.now);
+    await run(ctx.db, "INSERT INTO listings (id, provider_id, category_id, title, description, pricing_type, price_pence, min_minutes, duration_minutes, urgent_available, urgent_price_pence, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      id, user.id, input.category_id, input.title, input.description, input.pricing_type, price, minMinutes, input.duration_minutes, input.urgent_available ? 1 : 0, urgentPrice, ctx.now, ctx.now);
   }
   if (input.image_key) {
     const ok = await run(ctx.db, "UPDATE uploads SET entity_type = 'listing', entity_id = ? WHERE key = ? AND user_id = ? AND purpose = 'listing'", id, input.image_key, user.id);
@@ -345,45 +368,45 @@ export async function setListingArchived(ctx: Ctx, input: { id: string; archive:
     ctx.db,
     `UPDATE listings SET archived_at = ?, updated_at = ? WHERE id = ? AND provider_id = ? AND status = 'draft' AND archived_at IS NULL
      AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.listing_id = listings.id AND b.status NOT IN ('completed','cancelled'))
-     AND NOT EXISTS (SELECT 1 FROM booking_offers o JOIN bookings b ON b.id = o.booking_id WHERE o.listing_id = listings.id AND o.status IN ('pending','queued') AND b.status = 'matching')`,
+     AND NOT EXISTS (SELECT 1 FROM booking_offers o JOIN bookings b ON b.id = o.booking_id WHERE o.listing_id = listings.id AND o.status IN ('pending','queued','accepted') AND b.status IN ('matching','quote_requested','quoted'))`,
     ctx.now, ctx.now, input.id, user.id);
   if (!archived) throw conflict("This listing has bookings that aren't finished yet. Archive it once they are completed or cancelled.");
   return {};
 }
 
-// Public discovery ----------------------------------------------------------------
-const PUBLIC_FROM = `FROM listings l
+// Service discovery ----------------------------------------------------------------
+// Listings are what providers can be matched on, not a public directory. Customer pages get `serviceSummary` only,
+// which never carries a provider.
+const LIVE_FROM = `FROM listings l
   JOIN provider_profiles p ON p.user_id = l.provider_id
   JOIN users u ON u.id = p.user_id
   JOIN categories c ON c.id = l.category_id
   LEFT JOIN categories pc ON pc.id = c.parent_id
   WHERE l.status = 'published' AND l.archived_at IS NULL AND p.status = 'approved' AND u.status = 'active' AND c.active = 1 AND (pc.id IS NULL OR pc.active = 1)
   AND ${APPROVED_FOR_CATEGORY}`;
-const BOOKABLE = "AND c.bookings_enabled = 1 AND (pc.id IS NULL OR pc.bookings_enabled = 1)";
+// The customer must be told who the trader is before paying, so a provider with no business address on record takes no work.
+const BOOKABLE = "c.bookings_enabled = 1 AND (pc.id IS NULL OR pc.bookings_enabled = 1) AND p.business_address IS NOT NULL";
 const LISTING_COLS = `l.id, l.title, l.description, l.pricing_type, l.price_pence, l.min_minutes, l.duration_minutes, l.urgent_available, l.urgent_price_pence,
-  l.allow_manual, l.allow_auto, l.image_key, l.provider_id, c.id AS category_id, c.name AS category_name, c.slug AS category_slug, pc.name AS parent_name, pc.slug AS parent_slug,
-  (c.bookings_enabled = 1 AND (pc.id IS NULL OR pc.bookings_enabled = 1)) AS bookable,
-  p.display_name, p.type AS provider_type, p.avatar_key, p.uk_wide, p.areas, p.online, p.lat, p.lng,
+  l.provider_id,
+  (${BOOKABLE}) AS bookable,
+  p.display_name, p.uk_wide, p.areas, p.online, p.lat, p.lng,
   (SELECT AVG(r.rating) FROM reviews r WHERE r.provider_id = p.user_id AND r.status = 'published') AS rating,
   (SELECT COUNT(*) FROM reviews r WHERE r.provider_id = p.user_id AND r.status = 'published') AS review_count`;
 
-export interface PublicListing {
+interface LiveListing {
   id: string; title: string; description: string; pricing_type: "fixed" | "hourly" | "quote"; price_pence: number | null; min_minutes: number | null; duration_minutes: number;
-  urgent_available: number; urgent_price_pence: number | null; allow_manual: number; allow_auto: number; image_key: string | null; provider_id: string;
-  category_id: string; category_name: string; category_slug: string; parent_name: string | null; parent_slug: string | null; bookable: number;
-  display_name: string; provider_type: string; avatar_key: string | null; uk_wide: number; areas: string; online: number; lat: number | null; lng: number | null;
-  rating: number | null; review_count: number; miles?: number | null;
+  urgent_available: number; urgent_price_pence: number | null; provider_id: string; bookable: number;
+  display_name: string; uk_wide: number; areas: string; online: number; lat: number | null; lng: number | null; rating: number | null; review_count: number; hours: string | null;
 }
 
 export interface ListingSearch {
-  category?: string | null; q?: string | null; postcode?: string | null; pricing?: string | null; urgent?: boolean; online?: boolean; sort?: string | null; page?: number | null;
-  /** Highest fixed price or hourly rate. Quote-only listings have no price to compare, so they are left out. */
-  maxPricePence?: number | null;
+  category?: string | null; postcode?: string | null; urgent?: boolean;
   /** A London date (YYYY-MM-DD): keep listings whose provider could start the job that day. */
   availableOn?: string | null;
 }
 const WORKING_HOURS = "(SELECT group_concat(a.weekday || ':' || a.start_min || ':' || a.end_min, '|') FROM availability a WHERE a.provider_id = p.user_id) AS hours";
 
+/** Live listings that could serve a request. Names providers, so it must never be returned from a customer route. */
 export async function searchListings(ctx: Ctx, f: ListingSearch) {
   const where: string[] = [];
   const args: (string | number)[] = [ctx.now];
@@ -391,68 +414,47 @@ export async function searchListings(ctx: Ctx, f: ListingSearch) {
     where.push("(c.slug = ? OR pc.slug = ?)");
     args.push(f.category, f.category);
   }
-  if (f.q) {
-    where.push("(l.title LIKE ? ESCAPE '\\' OR l.description LIKE ? ESCAPE '\\' OR p.display_name LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')");
-    const t = like(f.q.slice(0, 80));
-    args.push(t, t, t, t);
-  }
-  if (f.pricing === "fixed" || f.pricing === "hourly" || f.pricing === "quote") {
-    where.push("l.pricing_type = ?");
-    args.push(f.pricing);
-  }
   if (f.urgent) where.push("l.urgent_available = 1");
-  if (f.online) where.push("p.online = 1");
-  if (f.maxPricePence != null) {
-    where.push("l.pricing_type != 'quote' AND l.price_pence <= ?");
-    args.push(f.maxPricePence);
-  }
-  let rows = await all<PublicListing & { hours?: string | null }>(ctx.db, `SELECT ${LISTING_COLS}, ${WORKING_HOURS} ${PUBLIC_FROM} ${where.map((w) => `AND ${w}`).join(" ")} ORDER BY l.created_at DESC LIMIT 300`, ...args);
+  let rows = await all<LiveListing>(ctx.db, `SELECT ${LISTING_COLS}, ${WORKING_HOURS} ${LIVE_FROM} ${where.map((w) => `AND ${w}`).join(" ")} ORDER BY l.created_at DESC LIMIT 300`, ...args);
   const dayStart = f.availableOn ? londonToMs(f.availableOn, 0) : null;
   if (f.availableOn && dayStart != null) {
     const date = f.availableOn;
     const busy = await busyPeriods(ctx, [...new Set(rows.map((r) => r.provider_id))], dayStart, dayStart + 25 * 3_600_000);
-    rows = rows.filter((r) => canStartOn(r.hours ?? null, busy.get(r.provider_id) ?? [], date, r.pricing_type === "hourly" ? (r.min_minutes ?? 30) : r.duration_minutes, ctx.now));
+    rows = rows.filter((r) => canStartOn(r.hours, busy.get(r.provider_id) ?? [], date, r.pricing_type === "hourly" ? (r.min_minutes ?? 30) : r.duration_minutes, ctx.now));
   }
-  let area: { outward: string; lat: number | null; lng: number | null } | null = null;
+  let area: string | null = null;
   if (f.postcode) {
     const norm = normalisePostcode(f.postcode);
     const outward = norm?.outward ?? (/^[A-Z]{1,2}\d[A-Z\d]?$/.test(f.postcode.trim().toUpperCase()) ? f.postcode.trim().toUpperCase() : null);
     if (outward) {
-      const geo = norm ? await lookupPostcode(ctx, norm.postcode).catch(() => null) : null;
-      area = { outward, lat: geo?.lat ?? null, lng: geo?.lng ?? null };
+      area = outward;
       rows = rows.filter((r) => r.uk_wide === 1 || areaCovers(parseJson<string[]>(r.areas, []), outward));
     }
   }
-  for (const r of rows) r.miles = area?.lat != null && area.lng != null && r.lat != null && r.lng != null ? milesBetween({ lat: area.lat, lng: area.lng }, { lat: r.lat, lng: r.lng }) : null;
-  const price = (r: PublicListing) => r.price_pence ?? Number.MAX_SAFE_INTEGER;
-  if (f.sort === "price") rows.sort((a, b) => price(a) - price(b));
-  else if (f.sort === "rating") rows.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || b.review_count - a.review_count);
-  else if (f.sort === "distance" && area?.lat != null) rows.sort((a, b) => (a.miles ?? 1e9) - (b.miles ?? 1e9));
-  const pg = page(f, 12);
-  return { items: rows.slice(pg.offset, pg.offset + pg.limit).map(stripPrivate), total: rows.length, page: pg.page, pageSize: pg.size, areaUnderstood: f.postcode ? Boolean(area) : null };
+  return { items: rows, areaUnderstood: f.postcode ? area != null : null };
 }
 
-// Provider base coordinates are used for ranking only and are never sent to the browser.
-function stripPrivate(r: PublicListing & { hours?: string | null }) {
-  const { lat: _lat, lng: _lng, hours: _hours, ...rest } = r;
-  return { ...rest, areas: parseJson<string[]>(r.areas, []) };
+/** What a customer can be told about a service: how many approved providers offer it and their real prices, never who they are. */
+export async function serviceSummary(ctx: Ctx, f: ListingSearch) {
+  const { items, areaUnderstood } = await searchListings(ctx, f);
+  const rows = items.filter((r) => r.bookable === 1);
+  const from = (type: "fixed" | "hourly") => {
+    const prices = rows.filter((r) => r.pricing_type === type && r.price_pence != null).map((r) => (f.urgent ? (r.urgent_price_pence ?? r.price_pence!) : r.price_pence!));
+    return prices.length ? Math.min(...prices) : null;
+  };
+  // Ratings belong to a provider, so each one counts once however many listings they have.
+  const rated = [...new Map(rows.filter((r) => r.review_count > 0).map((r) => [r.provider_id, r])).values()];
+  const reviews = rated.reduce((n, r) => n + r.review_count, 0);
+  return {
+    providers: new Set(rows.map((r) => r.provider_id)).size, fixedFrom: from("fixed"), hourlyFrom: from("hourly"),
+    rating: reviews ? rated.reduce((sum, r) => sum + r.rating! * r.review_count, 0) / reviews : null, reviews, areaUnderstood,
+  };
 }
 
-export async function getPublicListing(ctx: Ctx, id: string) {
-  const row = await one<PublicListing>(ctx.db, `SELECT ${LISTING_COLS} ${PUBLIC_FROM} AND l.id = ?`, ctx.now, id);
-  return row ? stripPrivate(row) : null;
-}
-
-export async function getPublicProvider(ctx: Ctx, providerId: string) {
-  const profile = await one<{ user_id: string; display_name: string; type: string; bio: string | null; avatar_key: string | null; uk_wide: number; areas: string; online: number; reviewed_at: number | null }>(
-    ctx.db,
-    `SELECT p.user_id, p.display_name, p.type, p.bio, p.avatar_key, p.uk_wide, p.areas, p.online, p.reviewed_at
-     FROM provider_profiles p JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND p.status = 'approved' AND u.status = 'active'`,
-    providerId,
-  );
-  if (!profile) return null;
-  const [listings, reviews, stats, categories] = await Promise.all([
-    all<PublicListing>(ctx.db, `SELECT ${LISTING_COLS} ${PUBLIC_FROM} AND l.provider_id = ? ORDER BY l.created_at DESC LIMIT 50`, ctx.now, providerId),
+/** A provider's own record of reviews, completed work and approvals, for their portal. */
+export async function getProviderRecord(ctx: Ctx, providerId: string) {
+  if (!(await one(ctx.db, "SELECT 1 FROM provider_profiles WHERE user_id = ? AND status = 'approved'", providerId))) return null;
+  const [reviews, stats, categories] = await Promise.all([
     all<{ id: string; rating: number; body: string | null; created_at: number; author: string; listing_title: string | null }>(
       ctx.db,
       `SELECT r.id, r.rating, r.body, r.created_at, substr(u.name, 1, instr(u.name || ' ', ' ') - 1) AS author, l.title AS listing_title
@@ -476,7 +478,7 @@ export async function getPublicProvider(ctx: Ctx, providerId: string) {
       providerId, ctx.now,
     ),
   ]);
-  return { profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, listings: listings.map(stripPrivate), reviews, stats: stats!, categories };
+  return { reviews, stats: stats!, categories };
 }
 
 // Matching eligibility ---------------------------------------------------------------
@@ -484,13 +486,15 @@ export const ACTIVE_BOOKING_STATUSES = "('quote_requested','quoted','accepted','
 
 export interface MatchRequest {
   outward: string; lat: number | null; lng: number | null; startAt: number; timing: "asap" | "scheduled"; urgent: boolean; hoursX2: number | null;
+  /** Length already committed to in a quote; otherwise the hours booked, or the listing's usual length. */
+  minutes?: number | null;
 }
 export interface Candidate {
   listing_id: string; provider_id: string; pricing_type: "fixed" | "hourly" | "quote"; unit_price_pence: number | null; duration_minutes: number;
-  auto_accept: number; rating: number | null; miles: number | null; end_at: number; title: string; display_name: string;
+  rating: number | null; miles: number | null; end_at: number; title: string; display_name: string;
+  /** Online now for ASAP work, or inside their working hours for scheduled work. */
+  available: boolean;
 }
-interface CandidateRow extends PublicListing { auto_accept: number; hours: string | null }
-
 /** Minutes the booking occupies in the provider's calendar. */
 export const bookingMinutes = (l: { pricing_type: string; duration_minutes: number }, hoursX2: number | null) =>
   l.pricing_type === "hourly" && hoursX2 ? hoursX2 * 30 : l.duration_minutes;
@@ -498,13 +502,16 @@ export const bookingMinutes = (l: { pricing_type: string; duration_minutes: numb
 /**
  * Real, currently eligible providers for a request: approved account and category, bookable category,
  * area, working hours or online status, no calendar clash, and the customer's price ceiling.
- * Deterministic ranking: nearest (straight-line, when both locations are known), then rating, price, id.
+ * Deterministic ranking: available first, then nearest (straight-line, when both locations are known), rating, price, id.
+ *
+ * `anyHours` waives only the online and working-hours test, for a job staff allocate by hand or one the provider has
+ * personally confirmed they can attend. Approval, area, time off and existing bookings always apply.
  */
 export async function findCandidates(
   ctx: Ctx, req: MatchRequest,
-  filter: { listingId?: string; categoryId?: string; basis?: "fixed" | "hourly" | "quote" | null; maxPricePence?: number | null; mode: "manual" | "auto"; excludeProviders?: string[] },
+  filter: { listingId?: string; categoryId?: string; basis?: "fixed" | "hourly" | "quote" | null; maxPricePence?: number | null; anyHours?: boolean; excludeProviders?: string[] },
 ): Promise<Candidate[]> {
-  const where: string[] = [filter.mode === "manual" ? "l.allow_manual = 1" : "l.allow_auto = 1"];
+  const where: string[] = [];
   const args: (string | number | null)[] = [ctx.now];
   if (filter.listingId) {
     where.push("l.id = ?");
@@ -514,22 +521,24 @@ export async function findCandidates(
     where.push("(c.id = ? OR c.parent_id = ?)");
     args.push(filter.categoryId, filter.categoryId);
   }
-  if (filter.basis) {
+  // Any provider approved for the service may quote for it, however they usually charge.
+  const quoting = filter.basis === "quote";
+  if (filter.basis && !quoting) {
     where.push("l.pricing_type = ?");
     args.push(filter.basis);
   }
   if (req.urgent) where.push("l.urgent_available = 1");
-  if (req.timing === "asap") where.push("p.online = 1");
-  const endExpr = "(? + CASE WHEN l.pricing_type = 'hourly' AND ? IS NOT NULL THEN ? * 1800000 ELSE l.duration_minutes * 60000 END)";
+  if (req.timing === "asap" && !filter.anyHours) where.push("p.online = 1");
+  const endExpr = "(? + CASE WHEN ? IS NOT NULL THEN ? * 60000 WHEN l.pricing_type = 'hourly' AND ? IS NOT NULL THEN ? * 1800000 ELSE l.duration_minutes * 60000 END)";
   const clash = (table: string, extra: string) => `NOT EXISTS (SELECT 1 FROM ${table} k WHERE k.provider_id = l.provider_id ${extra} AND k.start_at < ${endExpr} AND k.end_at > ?)`;
-  const clashArgs = [req.startAt, req.hoursX2, req.hoursX2, req.startAt];
+  const set = req.minutes ?? null;
+  const clashArgs = [req.startAt, set, set, req.hoursX2, req.hoursX2, req.startAt];
   where.push(clash("bookings", `AND k.status IN ${ACTIVE_BOOKING_STATUSES}`), clash("provider_blocks", ""));
   args.push(...clashArgs, ...clashArgs);
-  const rows = await all<CandidateRow>(
+  const rows = await all<LiveListing>(
     ctx.db,
-    `SELECT ${LISTING_COLS}, p.auto_accept,
-      ${WORKING_HOURS}
-     ${PUBLIC_FROM} ${BOOKABLE} ${where.map((w) => `AND ${w}`).join(" ")} LIMIT 200`,
+    `SELECT ${LISTING_COLS}, ${WORKING_HOURS}
+     ${LIVE_FROM} AND ${BOOKABLE} ${where.map((w) => `AND ${w}`).join(" ")} LIMIT 200`,
     ...args,
   );
   const exclude = new Set(filter.excludeProviders ?? []);
@@ -537,21 +546,23 @@ export async function findCandidates(
   for (const r of rows) {
     if (exclude.has(r.provider_id)) continue;
     if (r.uk_wide !== 1 && !areaCovers(parseJson<string[]>(r.areas, []), req.outward)) continue;
-    const minutes = bookingMinutes(r, req.hoursX2);
-    if (r.pricing_type === "hourly") {
+    const minutes = req.minutes ?? bookingMinutes(r, req.hoursX2);
+    if (r.pricing_type === "hourly" && !quoting) {
       if (!req.hoursX2 || minutes < (r.min_minutes ?? 30)) continue;
     }
     const endAt = req.startAt + minutes * 60000;
-    if (req.timing === "scheduled" && !withinWorkingHours(r.hours, req.startAt, endAt)) continue;
-    const unit = r.pricing_type === "quote" ? null : req.urgent && r.urgent_price_pence ? r.urgent_price_pence : r.price_pence;
+    const available = req.timing === "asap" ? r.online === 1 : withinWorkingHours(r.hours, req.startAt, endAt);
+    if (!available && !filter.anyHours) continue;
+    const pricing = quoting ? "quote" : r.pricing_type;
+    const unit = pricing === "quote" ? null : req.urgent && r.urgent_price_pence ? r.urgent_price_pence : r.price_pence;
     if (filter.maxPricePence != null && unit != null && unit > filter.maxPricePence) continue;
     const miles = req.lat != null && req.lng != null && r.lat != null && r.lng != null ? milesBetween({ lat: req.lat, lng: req.lng }, { lat: r.lat, lng: r.lng }) : null;
-    const cand: Candidate = { listing_id: r.id, provider_id: r.provider_id, pricing_type: r.pricing_type, unit_price_pence: unit, duration_minutes: minutes, auto_accept: r.auto_accept, rating: r.rating, miles, end_at: endAt, title: r.title, display_name: r.display_name };
+    const cand: Candidate = { listing_id: r.id, provider_id: r.provider_id, pricing_type: pricing, unit_price_pence: unit, duration_minutes: minutes, available, rating: r.rating, miles, end_at: endAt, title: r.title, display_name: r.display_name };
     const prior = best.get(r.provider_id);
     if (!prior || (cand.unit_price_pence ?? 0) < (prior.unit_price_pence ?? 0)) best.set(r.provider_id, cand);
   }
   return [...best.values()].sort(
-    (a, b) => (a.miles ?? 1e9) - (b.miles ?? 1e9) || (b.rating ?? 0) - (a.rating ?? 0) || (a.unit_price_pence ?? 0) - (b.unit_price_pence ?? 0) || a.listing_id.localeCompare(b.listing_id),
+    (a, b) => Number(b.available) - Number(a.available) || (a.miles ?? 1e9) - (b.miles ?? 1e9) || (b.rating ?? 0) - (a.rating ?? 0) || (a.unit_price_pence ?? 0) - (b.unit_price_pence ?? 0) || a.listing_id.localeCompare(b.listing_id),
   );
 }
 

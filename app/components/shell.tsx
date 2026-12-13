@@ -1,6 +1,7 @@
 // Site chrome shared by every page: header, mobile tab bar, footer and the portal layout.
-import { createContext, useEffect, useRef, type ReactNode } from "react";
-import { Form, Link, NavLink, useLocation, useRouteLoaderData } from "react-router";
+import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Form, Link, NavLink, useLocation, useRevalidator, useRouteLoaderData } from "react-router";
+import { normalisePostcode } from "~/shared/format";
 import { Icon, Logo, type IconName } from "./icons";
 import { api, toast } from "./ui";
 
@@ -11,11 +12,13 @@ export interface RootData {
   user: { id: string; name: string; email: string; staff: boolean; provider: string | null; driver: string | null; emailVerified: boolean } | null;
   cart: number;
   unread: number;
+  /** The visitor's chosen postcode, if they've given one. */
+  area: string | null;
   servicesOpen: boolean;
   retailOpen: boolean;
   year: number;
 }
-const SIGNED_OUT: RootData = { user: null, cart: 0, unread: 0, servicesOpen: false, retailOpen: false, year: 0 };
+const SIGNED_OUT: RootData = { user: null, cart: 0, unread: 0, area: null, servicesOpen: false, retailOpen: false, year: 0 };
 /** Session summary loaded once by the root route. */
 export const useRoot = (): RootData => (useRouteLoaderData("root") as RootData | undefined) ?? SIGNED_OUT;
 
@@ -23,6 +26,42 @@ export const pageTitle = (title: string, description?: string) => [
   { title: `${title} · SoConvenient` },
   ...(description ? [{ name: "description", content: description }] : []),
 ];
+
+/** Remember the visitor's postcode for a year (or forget it with null). Returns false for an invalid postcode. */
+export function rememberArea(input: string | null): boolean {
+  if (input === null) { document.cookie = "sc_area=; Path=/; Max-Age=0; SameSite=Lax"; return true; }
+  const pc = normalisePostcode(input);
+  if (!pc) return false;
+  document.cookie = `sc_area=${encodeURIComponent(pc.postcode)}; Path=/; Max-Age=31536000; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`;
+  return true;
+}
+
+/** Header control showing the visitor's area; one postcode serves search, service availability, booking and delivery. */
+function AreaPicker({ area }: { area: string | null }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const { revalidate } = useRevalidator();
+  const [error, setError] = useState<string | null>(null);
+  function save(value: string | null) {
+    if (!rememberArea(value)) return setError("Enter a full UK postcode, like RM9 6BF.");
+    setError(null);
+    if (ref.current) ref.current.open = false;
+    void revalidate();
+  }
+  return (
+    <details className="menu area" ref={ref}>
+      <summary className="area-btn" aria-label={area ? `Your area: ${area}. Change` : "Set your postcode"}><Icon name="pin" size={16} /><span>{area ? area.split(" ")[0] : "Your area"}</span></summary>
+      <div className="menu-pop area-pop">
+        <form className="stack stack-s" onSubmit={(e) => { e.preventDefault(); save(String(new FormData(e.currentTarget).get("pc") ?? "")); }}>
+          <label className="strong" htmlFor="area-pc">Your postcode</label>
+          <span className="small muted">Used to show who covers you and where we deliver.</span>
+          <div className="row row-s"><input id="area-pc" name="pc" className="input" defaultValue={area ?? ""} placeholder="e.g. RM9 6BF" maxLength={10} autoComplete="postal-code" required /><button className="btn">Save</button></div>
+          {error && <span className="form-error" role="alert">{error}</span>}
+          {area && <button type="button" className="link small" style={{ alignSelf: "flex-start" }} onClick={() => save(null)}>Forget my postcode</button>}
+        </form>
+      </div>
+    </details>
+  );
+}
 
 async function signOut() {
   const res = await api("auth.logout");
@@ -70,7 +109,8 @@ function AccountMenu({ user }: { user: NonNullable<RootData["user"]> }) {
 }
 
 export function SiteHeader() {
-  const { user, cart, unread } = useRoot();
+  const { user, cart, unread, area } = useRoot();
+  const portal = /^\/(admin|provider|driver)(\/|$)/.test(useLocation().pathname);
   return (
     <header className="site-header on-dark">
       <div className="wrap bar">
@@ -87,6 +127,7 @@ export function SiteHeader() {
           </div>
         </Form>
         <div className="header-tools">
+          {!portal && <AreaPicker area={area} />}
           {user && (
             <Link className="tool" to="/account/notifications" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}>
               <Icon name="bell" />{unread > 0 && <span className="count">{unread > 99 ? "99+" : unread}</span>}
@@ -134,7 +175,7 @@ export function SiteFooter() {
             <h4>Explore</h4>
             <ul>
               <li><Link to="/services">Services</Link></li>
-              <li><Link to="/book">Match me with a provider</Link></li>
+              <li><Link to="/book">Book a service</Link></li>
               <li><Link to="/shop">Shopping and delivery</Link></li>
               <li><Link to="/request">Request anything</Link></li>
               <li><Link to="/search">Search</Link></li>

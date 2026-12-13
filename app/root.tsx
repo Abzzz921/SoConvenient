@@ -2,7 +2,7 @@ import { useContext } from "react";
 import { Link, Links, Meta, Outlet, Scripts, ScrollRestoration, isRouteErrorResponse, useLocation, useRouteError, type LoaderFunctionArgs } from "react-router";
 import { isStaff } from "~/.server/core";
 import { unreadCount } from "~/.server/comms";
-import { ctxOf } from "~/.server/load";
+import { areaOf, ctxOf } from "~/.server/load";
 import { cartCount } from "~/.server/retail";
 import { getSettings, retailReadiness, servicesReadiness } from "~/.server/settings";
 import { Icon } from "~/components/icons";
@@ -18,6 +18,7 @@ export async function loader(args: LoaderFunctionArgs): Promise<RootData> {
   return {
     user: u && { id: u.id, name: u.name, email: u.email, staff: isStaff(u), provider: u.provider, driver: u.driver, emailVerified: u.emailVerified },
     cart, unread,
+    area: areaOf(args.request),
     servicesOpen: servicesReadiness(ctx.env, settings).ok,
     retailOpen: retail.ok,
     year: new Date(ctx.now).getUTCFullYear(),

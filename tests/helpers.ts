@@ -78,7 +78,7 @@ export async function openServices(admin: Client) {
 }
 
 export interface ProviderOpts {
-  category?: string; listingCategory?: string; pricing?: "fixed" | "hourly" | "quote"; price?: string; areas?: string; online?: boolean; autoAccept?: boolean;
+  category?: string; listingCategory?: string; pricing?: "fixed" | "hourly" | "quote"; price?: string; areas?: string; online?: boolean;
   urgent?: boolean; urgentPrice?: string; hours?: boolean; stripe?: boolean; name?: string; expires_on?: string; note?: string;
 }
 
@@ -86,16 +86,16 @@ export interface ProviderOpts {
 export async function provider(admin: Client, o: ProviderOpts = {}) {
   const c = await signUp(o.name ?? "Pat Provider");
   const category = o.category ?? "cleaning";
-  await c.must("provider.apply", { type: "individual", display_name: o.name ?? `Provider ${uniq()}`, legal_name: "Pat Provider", phone: "07700 900456", base_postcode: "RM9 5XX", uk_wide: false, areas: o.areas ?? "RM, IG11", category_ids: [category] });
+  await c.must("provider.apply", { type: "individual", display_name: o.name ?? `Provider ${uniq()}`, legal_name: "Pat Provider", phone: "07700 900456", business_address: "1 Trade Yard, Dagenham, RM9 5XX", base_postcode: "RM9 5XX", uk_wide: false, areas: o.areas ?? "RM, IG11", category_ids: [category] });
   await admin.must("admin.provider.review", { user_id: c.userId, action: "approve", reason: "Identity and references checked" });
   await admin.must("admin.provider.category", { user_id: c.userId, category_id: category, status: "approved", expires_on: o.expires_on ?? "", note: o.note ?? "" });
   if (o.hours !== false) await c.must("provider.availability", { hours: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({ weekday, start: "00:00", end: "24:00" })) });
-  await c.must("provider.flags", { online: o.online ?? true, auto_accept: o.autoAccept ?? false });
+  await c.must("provider.flags", { online: o.online ?? true });
   const pricing = o.pricing ?? "fixed";
   const listing = await c.must<{ id: string }>("listing.save", {
     category_id: o.listingCategory ?? category, title: `Service ${uniq()}`, description: "A real description of the service offered.", pricing_type: pricing,
     price_gbp: pricing === "quote" ? "" : (o.price ?? "50"), min_hours: pricing === "hourly" ? "1" : "", duration_minutes: 60,
-    urgent_available: o.urgent ?? false, urgent_price_gbp: o.urgentPrice ?? "", allow_manual: true, allow_auto: true,
+    urgent_available: o.urgent ?? false, urgent_price_gbp: o.urgentPrice ?? "",
   });
   await c.must("listing.publish", { id: listing.id, publish: true });
   if (o.stripe !== false) {
@@ -105,6 +105,23 @@ export async function provider(admin: Client, o: ProviderOpts = {}) {
     await c.must("stripe.refresh");
   }
   return { client: c, listingId: listing.id };
+}
+
+export const PDF = new TextEncoder().encode("%PDF-1.4\n%test\n");
+/** Upload a file through the real upload endpoint, as this account. */
+export async function upload(c: Client, purpose: string, bytes: Uint8Array, name = "photo.png", type = "image/png"): Promise<string> {
+  const form = new FormData();
+  form.set("purpose", purpose);
+  form.set("file", new File([bytes as Uint8Array<ArrayBuffer>], name, { type }));
+  const res = (await handleApi(new Request(`${ORIGIN}/api/upload`, { method: "POST", headers: { Origin: ORIGIN, Cookie: c.cookie, "CF-Connecting-IP": c.ip }, body: form }), env))!;
+  if (res.status !== 200) throw new Error(`upload failed: ${res.status}`);
+  return ((await res.json()) as { data: { key: string } }).data.key;
+}
+
+/** What a customer asks for to be matched with exactly this listing's kind of work, at no more than its price. */
+export async function serviceFor(listingId: string) {
+  const l = (await row<{ category_id: string; pricing_type: string; price_pence: number | null }>("SELECT category_id, pricing_type, price_pence FROM listings WHERE id = ?", listingId))!;
+  return { category_id: l.category_id, basis: l.pricing_type, max_price_gbp: l.price_pence == null ? "" : (l.price_pence / 100).toFixed(2) };
 }
 
 /** Deliver a correctly signed Stripe webhook to the application. */

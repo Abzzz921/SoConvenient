@@ -372,7 +372,7 @@ export function Badge({ tone = "plain", children, dot = true }: { tone?: Tone; c
 }
 
 const STATUS_TONES: Record<string, Tone> = {
-  matching: "yellow", unassigned: "red", quote_requested: "yellow", quoted: "blue", accepted: "orange", confirmed: "blue", en_route: "blue", in_progress: "blue", completed: "green", disputed: "red",
+  matching: "yellow", unassigned: "red", quote_requested: "yellow", quoted: "blue", accepted: "orange", awaiting_approval: "orange", confirmed: "blue", en_route: "blue", in_progress: "blue", completed: "green", disputed: "red",
   pending_payment: "yellow", placed: "blue", assigned: "blue", shopping: "orange", awaiting_substitution: "yellow", purchased: "orange", delivered: "green",
   approved: "green", active: "green", accepted_doc: "green", published: "green", paid: "green", succeeded: "green", resolved: "green", in_stock: "green", settled: "green", open: "blue", offered: "blue",
   pending: "yellow", new: "yellow", draft: "plain", info_requested: "yellow", partially_refunded: "yellow", unpaid: "yellow", blocked: "yellow", owed: "yellow",

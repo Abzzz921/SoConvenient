@@ -67,19 +67,20 @@ def("request.create", "user", z.object({ kind: z.enum(["service", "product", "ot
 def("request.decide", "requests", z.object({ id, status: z.enum(["info_requested", "approved", "declined"]), note: s(2000) }), (ctx, i) => comms.staffDecideRequest(ctx, i));
 
 // Providers
-def("provider.apply", "user", z.object({ type: z.enum(["individual", "company"]), display_name: s(80), legal_name: s(120), company_number: so(20), bio: so(1500), phone, base_postcode: s(10), uk_wide: bool, areas: so(600), category_ids: z.array(id).max(30).default([]) }), (ctx, i) => providers.applyProvider(ctx, i));
+const providerFields = { type: z.enum(["individual", "company"]), display_name: s(80), legal_name: s(120), company_number: so(20), bio: so(1500), phone, business_address: s(250), base_postcode: s(10), uk_wide: bool, areas: so(600), category_ids: z.array(id).max(30).default([]) };
+def("provider.apply", "user", z.object(providerFields), (ctx, i) => providers.applyProvider(ctx, i));
 def("provider.requestCategory", "user", z.object({ category_id: id }), (ctx, i) => providers.requestCategory(ctx, i));
 def("document.add", "user", z.object({ context: z.enum(["provider", "driver"]), kind: s(40), upload_key: s(200), expires_on: dateo }), (ctx, i) => providers.addDocument(ctx, i));
 def("document.remove", "user", z.object({ id }), (ctx, i) => providers.removeDocument(ctx, i));
-def("provider.profile", "user", z.object({ display_name: s(80), bio: so(1500), phone, base_postcode: s(10), uk_wide: bool, areas: so(600), avatar_key: so(200) }), (ctx, i) => providers.updateProviderProfile(ctx, i));
+def("provider.profile", "user", z.object({ display_name: s(80), bio: so(1500), phone, business_address: s(250), base_postcode: s(10), uk_wide: bool, areas: so(600), avatar_key: so(200) }), (ctx, i) => providers.updateProviderProfile(ctx, i));
 def("provider.avatar.remove", "user", none, (ctx) => providers.removeProviderAvatar(ctx));
-def("provider.flags", "provider", z.object({ online: bool.optional(), auto_accept: bool.optional() }), (ctx, i) => providers.setProviderFlags(ctx, i));
+def("provider.flags", "provider", z.object({ online: bool }), (ctx, i) => providers.setProviderFlags(ctx, i));
 def("provider.availability", "provider", z.object({ hours: z.array(z.object({ weekday: int(0, 6), start: s(5), end: s(5) })).max(21) }), (ctx, i) => providers.saveAvailability(ctx, i));
 def("provider.block.add", "provider", z.object({ start_at: int(0, 4e12), end_at: int(0, 4e12), note: so(200) }), (ctx, i) => providers.addBlock(ctx, i));
 def("provider.block.remove", "provider", z.object({ id }), (ctx, i) => providers.removeBlock(ctx, i));
 def("listing.save", "provider", z.object({
   id: ido, category_id: id, title: s(100), description: s(3000), pricing_type: z.enum(["fixed", "hourly", "quote"]), price_gbp: gbpo, min_hours: z.preprocess((v) => (empty(v) ? null : v), z.coerce.number().min(0.5).max(24).nullable()).default(null),
-  duration_minutes: int(15, 1440).default(60), urgent_available: bool, urgent_price_gbp: gbpo, allow_manual: bool, allow_auto: bool, image_key: so(200),
+  duration_minutes: int(15, 1440).default(60), urgent_available: bool, urgent_price_gbp: gbpo, image_key: so(200),
 }), (ctx, i) => providers.saveListing(ctx, { ...i, price_pence: i.price_gbp, urgent_price_pence: i.urgent_price_gbp, min_minutes: i.min_hours == null ? null : Math.round(i.min_hours * 60) }));
 def("listing.publish", "provider", z.object({ id, publish: bool }), (ctx, i) => providers.setListingPublished(ctx, i));
 def("listing.archive", "provider", z.object({ id }), (ctx, i) => providers.setListingArchived(ctx, { id: i.id, archive: true }));
@@ -90,21 +91,24 @@ def("stripe.refresh", "provider", none, (ctx) => payments.connectRefresh(ctx));
 def("stripe.dashboard", "provider", none, (ctx) => payments.connectDashboard(ctx));
 
 // Bookings
+// Every confirmation or quote carries the provider's own statement that they are free, and how soon they can attend.
+const availability = { available: bool.default(false), arrival_minutes: into(5, 1440) };
 const bookingRequest = z.object({
-  mode: z.enum(["manual", "auto"]), listing_id: ido, category_id: ido, basis: z.preprocess((v) => (empty(v) ? null : v), z.enum(["fixed", "hourly", "quote"]).nullable()).default(null), max_price_gbp: gbpo,
+  category_id: id, basis: z.preprocess((v) => (empty(v) ? null : v), z.enum(["fixed", "hourly", "quote"]).nullable()).default(null), max_price_gbp: gbpo,
   timing: z.enum(["asap", "scheduled"]), urgent: bool, date: dateo, time: so(5), hours_x2: into(1, 48), address_id: id, description: s(3000), photo_keys: keys, consent: bool,
 });
 const toBooking = (i: z.output<typeof bookingRequest>) => ({ ...i, max_price_pence: i.max_price_gbp });
 def("booking.preview", "user", bookingRequest.extend({ description: so(3000) }), (ctx, i) => bookings.previewMatch(ctx, { ...toBooking({ ...i, description: i.description ?? "" }) }));
 def("booking.create", "user", bookingRequest, (ctx, i) => bookings.createBooking(ctx, toBooking(i)));
-def("booking.offer", "provider", z.object({ offer_id: id, accept: bool }), (ctx, i) => bookings.respondOffer(ctx, i));
-def("booking.revision.propose", "provider", z.object({ booking_id: id, labour_gbp: gbp, materials_gbp: gbpo, note: so(1000) }), (ctx, i) => bookings.proposeRevision(ctx, { booking_id: i.booking_id, labour_pence: i.labour_gbp, materials_pence: i.materials_gbp ?? 0, note: i.note }));
+def("booking.offer", "provider", z.object({ offer_id: id, accept: bool, ...availability }), (ctx, i) => bookings.respondOffer(ctx, i));
+def("booking.revision.propose", "provider", z.object({ booking_id: id, labour_gbp: gbp, materials_gbp: gbpo, note: so(1000), duration_minutes: into(15, 1440), ...availability }), (ctx, i) => bookings.proposeRevision(ctx, { ...i, labour_pence: i.labour_gbp, materials_pence: i.materials_gbp ?? 0 }));
 def("booking.revision.respond", "user", z.object({ revision_id: id, accept: bool }), (ctx, i) => bookings.respondRevision(ctx, i));
 def("booking.pay", "user", z.object({ booking_id: id, tip_gbp: gbpo }), (ctx, i) => bookings.payBooking(ctx, { booking_id: i.booking_id, tip_pence: i.tip_gbp }));
 def("booking.progress", "provider", z.object({ booking_id: id, to: z.enum(["en_route", "in_progress", "completed"]), note: so(500), evidence_keys: keys }), (ctx, i) => bookings.progressBooking(ctx, i));
 def("booking.confirm", "user", z.object({ booking_id: id }), (ctx, i) => bookings.confirmCompletion(ctx, i));
 def("booking.cancel", "user", z.object({ booking_id: id, reason }), (ctx, i) => bookings.cancelBooking(ctx, i));
 def("booking.dispute", "user", z.object({ booking_id: id, reason: s(2000) }), (ctx, i) => bookings.disputeBooking(ctx, i));
+def("booking.replacement", "user", z.object({ booking_id: id, approve: z.boolean() }), (ctx, i) => bookings.decideReplacement(ctx, i));
 def("booking.rematch", "user", z.object({ booking_id: id, max_price_gbp: gbpo }), (ctx, i) => bookings.rematchBooking(ctx, { booking_id: i.booking_id, max_price_pence: i.max_price_gbp }));
 def("booking.review", "user", z.object({ booking_id: id, rating: int(1, 5), body: so(2000) }), (ctx, i) => bookings.reviewBooking(ctx, i));
 def("review.report", "user", z.object({ review_id: id, reason: s(500) }), (ctx, i) => bookings.reportReview(ctx, i));
@@ -140,6 +144,9 @@ def("location.stop", "user", z.object(coords), (ctx, i) => comms.stopLocation(ct
 const reviewAction = z.enum(["approve", "reject", "suspend", "reinstate"]);
 def("admin.user.status", "users.manage", z.object({ user_id: id, status: z.enum(["active", "suspended"]), reason }), (ctx, i) => admin.setUserStatus(ctx, i));
 def("admin.user.role", "staff.manage", z.object({ user_id: id, role: z.enum(["admin", "operations", "support"]), grant: bool, reason }), (ctx, i) => admin.setUserRole(ctx, i));
+def("admin.provider.create", "applications", z.object({ ...providerFields, email, name: s(100), reason }), (ctx, i) => admin.createProvider(ctx, i));
+def("admin.provider.invite", "applications", z.object({ user_id: id }), (ctx, i) => admin.resendProviderInvite(ctx, i));
+def("admin.document.add", "applications", z.object({ user_id: id, kind: s(40), upload_key: s(200), expires_on: dateo, note: so(500) }), (ctx, i) => admin.staffAddDocument(ctx, i));
 def("admin.provider.review", "applications", z.object({ user_id: id, action: reviewAction, reason }), (ctx, i) => admin.reviewProvider(ctx, i));
 def("admin.provider.payoutHold", "finance", z.object({ user_id: id, hold: bool, reason }), (ctx, i) => admin.setProviderPayoutHold(ctx, i));
 def("admin.provider.category", "applications", z.object({ user_id: id, category_id: id, status: z.enum(["approved", "rejected", "pending"]), expires_on: dateo, note: so(500) }), (ctx, i) => admin.reviewProviderCategory(ctx, i));
@@ -167,7 +174,11 @@ def("admin.product.save", "catalogue", z.object({
 def("admin.product.image.remove", "catalogue", z.object({ id }), (ctx, i) => retail.removeProductImage(ctx, i));
 def("admin.product.status", "catalogue", z.object({ id, status: z.enum(["draft", "published", "archived"]) }), (ctx, i) => retail.setProductStatus(ctx, i));
 def("admin.product.import", "catalogue", z.object({ branch_id: id, csv: z.string().min(1, "Choose a CSV file.").max(600_000), commit: bool }), (ctx, i) => retail.importProducts(ctx, i));
-def("admin.booking.assign", "bookings.manage", z.object({ booking_id: id, listing_id: id, reason }), (ctx, i) => bookings.staffAssign(ctx, i));
+def("admin.booking.assign", "bookings.manage", z.object({ booking_id: id, listing_id: ido, listing_ids: z.array(id).max(10).default([]), as_quote: bool.default(false), reason }), (ctx, i) =>
+  bookings.staffAssign(ctx, { booking_id: i.booking_id, listing_ids: [...i.listing_ids, ...(i.listing_id ? [i.listing_id] : [])], as_quote: i.as_quote, reason: i.reason }));
+def("admin.booking.quote", "bookings.manage", z.object({ booking_id: id, listing_id: id, labour_gbp: gbp, materials_gbp: gbpo, note: so(1000), duration_minutes: into(15, 1440), reason, ...availability }), (ctx, i) =>
+  bookings.staffRecordQuote(ctx, { ...i, labour_pence: i.labour_gbp, materials_pence: i.materials_gbp ?? 0 }));
+def("admin.booking.release", "bookings.manage", z.object({ booking_id: id, listing_id: ido, reason }), (ctx, i) => bookings.staffReleaseProvider(ctx, i));
 def("admin.booking.cancel", "bookings.manage", z.object({ booking_id: id, reason }), (ctx, i) => bookings.staffCancelBooking(ctx, i));
 def("admin.booking.resolve", "bookings.manage", z.object({ booking_id: id, outcome: z.enum(["resume", "complete", "cancel"]), refund_gbp: gbpo, reason }), (ctx, i) => {
   if (i.refund_gbp && !can(ctx.user, "refunds")) throw new AppError(403, "Only administrators can issue refunds.");

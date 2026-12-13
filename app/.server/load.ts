@@ -1,5 +1,6 @@
 // Helpers for route loaders: resolve the request context and enforce access before any data is read.
 import { data, redirect, type AppLoadContext } from "react-router";
+import { normalisePostcode } from "~/shared/format";
 import { AppError, can, type Capability, type Ctx, type SessionUser } from "./core";
 
 type Args = { request: Request; context: AppLoadContext };
@@ -38,4 +39,11 @@ export const param = (url: URL | string, name: string): string | null => {
   const v = (typeof url === "string" ? new URL(url) : url).searchParams.get(name);
   return v && v.trim() ? v.trim().slice(0, 200) : null;
 };
+/** The postcode a visitor last gave us, kept in a first-party cookie (set in the browser) so they choose their area once. */
+export function areaOf(request: Request): string | null {
+  const raw = /(?:^|;\s*)sc_area=([^;]+)/.exec(request.headers.get("Cookie") ?? "")?.[1];
+  if (!raw) return null;
+  try { return normalisePostcode(decodeURIComponent(raw))?.postcode ?? null; } catch { return null; }
+}
+
 export const pageParam = (url: URL): number => Math.max(1, Math.min(10000, Number(url.searchParams.get("page")) || 1));

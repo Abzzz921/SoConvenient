@@ -3,8 +3,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { adminSettings, listAudit, overview, staffListReviews } from "../app/.server/admin";
 import { actionNames, handleApi, runScheduled } from "../app/.server/api";
 import { getCase, getRequest, getThread, listNotifications, unreadCount } from "../app/.server/comms";
-import { getPublicProvider, listCategories } from "../app/.server/providers";
-import { type Client, ORIGIN, addAddress, anon, completeCheckout, openServices, provider, row, rows, signUp, staff, tomorrow, zone } from "./helpers";
+import { getProviderRecord, listCategories } from "../app/.server/providers";
+import { type Client, ORIGIN, addAddress, anon, completeCheckout, openServices, provider, serviceFor, row, rows, signUp, staff, tomorrow, zone } from "./helpers";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
 const PDF = new TextEncoder().encode("%PDF-1.4\n%test\n");
@@ -120,10 +120,10 @@ describe("support, requests and messages", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward });
     const customer = await signUp("Mo Messenger");
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: await addAddress(customer, z.postcode), timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Two-bed flat", consent: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: await addAddress(customer, z.postcode), timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Two-bed flat", consent: true });
     expect((await customer.call("message.send", { type: "booking", id, body: "Hello?" })).status).toBe(409); // nobody is assigned yet
     expect((await p.client.call("message.send", { type: "booking", id, body: "Hi" })).status).toBe(404); // an offer alone gives no access
-    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ?", id))!.id, accept: true });
+    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ?", id))!.id, accept: true, available: true });
     await customer.must("message.send", { type: "booking", id, body: "Please ring the top bell." });
     await p.client.must("message.send", { type: "booking", id, body: "Will do." });
     expect((await (await signUp()).call("message.send", { type: "booking", id, body: "spam" })).status).toBe(404);
@@ -156,7 +156,7 @@ describe("uploads", () => {
 
   it("keeps verification documents private to the applicant and vetting staff", async () => {
     const applicant = await signUp("Doc Owner");
-    await applicant.must("provider.apply", { type: "individual", display_name: "Doc Owner", legal_name: "Doc Owner", phone: "07700 900222", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
+    await applicant.must("provider.apply", { type: "individual", display_name: "Doc Owner", legal_name: "Doc Owner", phone: "07700 900222", business_address: "1 Trade Yard, Dagenham, RM9 5XX", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
     const { key } = (await upload(applicant, "document", PDF, "insurance.pdf", "application/pdf")).body.data;
     await applicant.must("document.add", { context: "provider", kind: "insurance", upload_key: key, expires_on: "2031-01-01" });
     expect((await applicant.call("document.add", { context: "provider", kind: "insurance", upload_key: key })).status).toBe(400); // a file is attached once
@@ -190,20 +190,20 @@ describe("moderation and audit", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward });
     const customer = await signUp();
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: await addAddress(customer, z.postcode), timing: "scheduled", urgent: false, date: tomorrow(), time: "14:00", description: "Clean", consent: true });
-    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ?", id))!.id, accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: await addAddress(customer, z.postcode), timing: "scheduled", urgent: false, date: tomorrow(), time: "14:00", description: "Clean", consent: true });
+    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ?", id))!.id, accept: true, available: true });
     await completeCheckout((await customer.must("booking.pay", { booking_id: id })).url);
     for (const to of ["in_progress", "completed"]) await p.client.must("booking.progress", { booking_id: id, to });
     await customer.must("booking.review", { booking_id: id, rating: 1, body: "Abusive text here" });
     const review = (await row("SELECT id FROM reviews WHERE booking_id = ?", id))!.id;
-    expect((await getPublicProvider(await customer.ctx(), p.client.userId))!.reviews).toHaveLength(1);
+    expect((await getProviderRecord(await customer.ctx(), p.client.userId))!.reviews).toHaveLength(1);
     await p.client.must("review.report", { review_id: review, reason: "Abusive language" });
     expect((await p.client.call("review.report", { review_id: review, reason: "again" })).status).toBe(409);
     expect((await p.client.call("admin.review.moderate", { id: review, action: "hide", reason: "self-serve" })).status).toBe(403); // providers cannot remove their own reviews
     const mod = await staff("support");
     expect((await staffListReviews(await mod.ctx(), { filter: "reported" })).items.map((r) => r.id)).toContain(review);
     await mod.must("admin.review.moderate", { id: review, action: "hide", reason: "Breaches review policy" });
-    const profile = (await getPublicProvider(await customer.ctx(), p.client.userId))!;
+    const profile = (await getProviderRecord(await customer.ctx(), p.client.userId))!;
     expect(profile.reviews).toHaveLength(0);
     expect(profile.stats).toMatchObject({ rating: null, review_count: 0 });
     const audit = await listAudit(await admin.ctx(), { q: "review", page: 1 });

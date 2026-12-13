@@ -85,10 +85,11 @@ export type Capability =
   | "users.view" | "users.manage" | "staff.manage"
   | "applications" | "catalogue" | "taxonomy"
   | "bookings.view" | "bookings.manage" | "orders.view" | "orders.manage"
-  | "support" | "requests" | "reviews" | "finance" | "refunds" | "settings" | "audit";
+  | "support" | "requests" | "reviews" | "finance" | "refunds" | "settings" | "audit"
+  | "providers.contact"; // a provider's phone and email: only staff who allocate work or manage providers
 
 const ROLE_CAPS: Record<Exclude<StaffRole, "admin">, Capability[]> = {
-  operations: ["staff", "users.view", "applications", "catalogue", "taxonomy", "bookings.view", "bookings.manage", "orders.view", "orders.manage", "requests", "reviews"],
+  operations: ["staff", "users.view", "applications", "catalogue", "taxonomy", "bookings.view", "bookings.manage", "orders.view", "orders.manage", "requests", "reviews", "providers.contact"],
   support: ["staff", "users.view", "bookings.view", "orders.view", "support", "requests", "reviews"],
 };
 

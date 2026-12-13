@@ -50,9 +50,11 @@ export default function AdminUser() {
         <div className="stack stack-l">
           <Panel title="Account">
             <dl className="dl">
+              {d.contactRestricted ? <><dt>Contact</dt><dd className="muted">A provider's email and phone are shown only to operations staff and administrators.</dd></> : <>
               <dt>Email</dt>
               <dd>{u.email} <Badge tone={u.email_verified_at ? "green" : "yellow"}>{u.email_verified_at ? "Verified" : "Not verified"}</Badge></dd>
               <dt>Phone</dt><dd>{u.phone ?? <span className="muted">Not provided</span>}</dd>
+              </>}
               <dt>Account type</dt><dd>{label(u.account_type)}</dd>
               {u.business_name && <><dt>Business</dt><dd>{u.business_name}</dd></>}
               <dt>Joined</dt><dd>{fmtDateTime(u.created_at)}</dd>

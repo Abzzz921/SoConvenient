@@ -6,10 +6,10 @@ import { expireStaleBookings } from "../app/.server/bookings";
 import { getCase } from "../app/.server/comms";
 import { driverWorkspace, eligibleDrivers } from "../app/.server/orders";
 import { HOLD_UNPAID } from "../app/.server/payments";
-import { canStartOn, getPublicProvider, listOwnListings, searchListings } from "../app/.server/providers";
+import { canStartOn, getProviderRecord, listOwnListings, searchListings, serviceSummary } from "../app/.server/providers";
 import { londonToMs, weekdayOfDate } from "../app/shared/format";
 import { stripeDouble } from "./stripe-double";
-import { type Client, ORIGIN, addAddress, anon, completeCheckout, inDays, openServices, provider, row, rows, setSetting, signUp, staff, tomorrow, uniq, zone } from "./helpers";
+import { type Client, ORIGIN, addAddress, anon, completeCheckout, inDays, openServices, provider, serviceFor, row, rows, setSetting, signUp, staff, tomorrow, uniq, zone } from "./helpers";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
 const PDF = new TextEncoder().encode("%PDF-1.4\n%test\n");
@@ -72,29 +72,22 @@ async function finished() {
   const z = zone();
   const p = await provider(admin, { areas: z.outward, price: "50" });
   const customer = await signUp();
-  const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: await addAddress(customer, z.postcode), ...scheduled });
-  await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true });
+  const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: await addAddress(customer, z.postcode), ...scheduled });
+  await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true, available: true });
   await completeCheckout((await customer.must("booking.pay", { booking_id: id })).url);
   for (const to of ["en_route", "in_progress", "completed"]) await p.client.must("booking.progress", { booking_id: id, to });
   const acct = (await row("SELECT stripe_account_id AS a FROM provider_profiles WHERE user_id = ?", p.client.userId))!.a as string;
   return { z, p, customer, id, acct };
 }
 
-describe("searching services by price and date", () => {
-  it("a price limit keeps fixed and hourly listings at or under it and leaves out quote-only ones", async () => {
+describe("what customers can learn about a service", () => {
+  it("shows real starting prices and the number of approved providers, and nothing about who they are", async () => {
     const z = zone();
-    const cheap = await provider(admin, { areas: z.outward, price: "40", stripe: false });
-    const hourly = await provider(admin, { areas: z.outward, pricing: "hourly", price: "45", stripe: false });
-    const dear = await provider(admin, { areas: z.outward, price: "60", stripe: false });
-    const quote = await provider(admin, { areas: z.outward, pricing: "quote", stripe: false });
-    const ctx = await anon().ctx();
-    const all = await searchListings(ctx, { category: "cleaning", postcode: z.postcode });
-    expect(all.items.map((l) => l.id).sort()).toEqual([cheap.listingId, hourly.listingId, dear.listingId, quote.listingId].sort());
-    const capped = await searchListings(ctx, { category: "cleaning", postcode: z.postcode, maxPricePence: 4500 });
-    expect(capped.items.map((l) => l.id).sort()).toEqual([cheap.listingId, hourly.listingId].sort());
-    expect(capped.total).toBe(2);
-    expect(Object.keys(capped.items[0])).not.toContain("hours"); // working hours are used to filter, not published
-    expect((await searchListings(ctx, { category: "cleaning", postcode: z.postcode, maxPricePence: 3999 })).items).toEqual([]);
+    await provider(admin, { areas: z.outward, price: "40", stripe: false });
+    await provider(admin, { areas: z.outward, pricing: "hourly", price: "45", stripe: false });
+    await provider(admin, { areas: z.outward, price: "60", stripe: false });
+    await provider(admin, { areas: z.outward, pricing: "quote", stripe: false });
+    expect(await serviceSummary(await anon().ctx(), { category: "cleaning", postcode: z.postcode })).toEqual({ providers: 4, fixedFrom: 4000, hourlyFrom: 4500, rating: null, reviews: 0, areaUnderstood: true });
   });
 
   it("'available on' follows the provider's real working hours, time off and bookings", async () => {
@@ -118,8 +111,8 @@ describe("searching services by price and date", () => {
 
     // A booking in the only free hour takes the day away again.
     const customer = await signUp();
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: await addAddress(customer, z.postcode), ...scheduled, date: day, time: "16:00" });
-    await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: await addAddress(customer, z.postcode), ...scheduled, date: day, time: "16:00" });
+    await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true, available: true });
     expect(await on(day)).toEqual([]);
   });
 
@@ -198,9 +191,9 @@ describe("transaction alerts by email", () => {
     const p = await provider(admin, { areas: z.outward });
     const customer = await signUp();
     const addressId = await addAddress(customer, z.postcode);
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, ...scheduled });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, ...scheduled });
     const offerId = await pendingOffer(id);
-    await callWithEmail(p.client, "booking.offer", { offer_id: offerId, accept: true });
+    await callWithEmail(p.client, "booking.offer", { offer_id: offerId, accept: true, available: true });
     expect(await state(customer.userId, `/account/bookings/${id}`)).toMatchObject({ kind: "booking.accepted", email_state: "skipped" }); // queued, then not sent: address unconfirmed
     await callWithEmail(admin, "admin.provider.review", { user_id: p.client.userId, action: "suspend", reason: "Complaint under review" });
     expect((await state(p.client.userId, "/provider")).kind).toBe("application.decision");
@@ -233,7 +226,7 @@ describe("staff alerts for new work", () => {
 
   it("applications, documents, custom requests and disputes each reach the staff who can act", async () => {
     const applicant = await signUp("Nia Newcomer");
-    await applicant.must("provider.apply", { type: "individual", display_name: "Nia's Cleaning", legal_name: "Nia Newcomer", phone: "07700 900222", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
+    await applicant.must("provider.apply", { type: "individual", display_name: "Nia's Cleaning", legal_name: "Nia Newcomer", phone: "07700 900222", business_address: "1 Trade Yard, Dagenham, RM9 5XX", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
     const application = `/admin/applications/provider/${applicant.userId}`;
     expect(await alerts(ops.userId, application)).toMatchObject([{ title: "New provider application", body: "Nia's Cleaning" }]);
     expect(await alerts(agent.userId, application)).toEqual([]); // support staff don't vet applications
@@ -267,8 +260,8 @@ describe("staff alerts for new work", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward, price: "50" });
     const customer = await signUp();
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: await addAddress(customer, z.postcode), ...scheduled });
-    await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: await addAddress(customer, z.postcode), ...scheduled });
+    await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true, available: true });
     await completeCheckout((await customer.must("booking.pay", { booking_id: id })).url);
     stripeDouble.failNext.refund = true;
     await customer.must("booking.cancel", { booking_id: id, reason: "No longer needed" });
@@ -322,7 +315,7 @@ describe("assigning support cases", () => {
 describe("staff viewing private documents", () => {
   it("is recorded in the audit log, once per person and file each hour; the owner's own views are not", async () => {
     const applicant = await signUp("Doc Owner");
-    await applicant.must("provider.apply", { type: "individual", display_name: `Applicant ${uniq()}`, legal_name: "Doc Owner", phone: "07700 900222", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
+    await applicant.must("provider.apply", { type: "individual", display_name: `Applicant ${uniq()}`, legal_name: "Doc Owner", phone: "07700 900222", business_address: "1 Trade Yard, Dagenham, RM9 5XX", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
     const doc = await document(applicant, "provider", "identity");
     const path = `/files/${doc.key.slice(8)}`;
     const views = () => rows<{ actor_id: string; meta: string; created_at: number }>("SELECT actor_id, meta, created_at FROM audit_log WHERE action = 'document.view' AND entity_id = ? ORDER BY created_at, rowid", doc.key);
@@ -348,7 +341,7 @@ describe("staff viewing private documents", () => {
     // Public media isn't a private document: nothing is logged for it.
     const p = await provider(admin, { areas: zone().outward, stripe: false });
     const photo = await upload(p.client, "listing", PNG);
-    await p.client.must("listing.save", { id: p.listingId, category_id: "cleaning", title: "Home clean", description: "A thorough clean.", pricing_type: "fixed", price_gbp: "50", allow_manual: true, allow_auto: true, image_key: photo });
+    await p.client.must("listing.save", { id: p.listingId, category_id: "cleaning", title: "Home clean", description: "A thorough clean.", pricing_type: "fixed", price_gbp: "50", image_key: photo });
     expect((await admin.get(`/media/${photo.slice(7)}`)).status).toBe(200);
     expect((await row("SELECT COUNT(*) AS n FROM audit_log WHERE entity_id = ?", photo))!.n).toBe(0);
   });
@@ -364,14 +357,14 @@ describe("expired checks", () => {
     const ctx = await p.client.ctx();
     const listed = async () => (await searchListings(ctx, { category: "gas", postcode: z.postcode })).items.map((l) => l.id);
     expect(await listed()).toEqual([p.listingId]);
-    expect((await getPublicProvider(ctx, p.client.userId))!.categories.map((c) => c.name)).toEqual(["Gas and heating"]);
+    expect((await getProviderRecord(ctx, p.client.userId))!.categories.map((c) => c.name)).toEqual(["Gas and heating"]);
 
     await lapse(licence.id);
     expect(await listed()).toEqual([]);
-    expect((await getPublicProvider(ctx, p.client.userId))!.categories).toEqual([]); // the profile no longer shows the approval as current
+    expect((await getProviderRecord(ctx, p.client.userId))!.categories).toEqual([]); // the profile no longer shows the approval as current
     const customer = await signUp();
     const addressId = await addAddress(customer, z.postcode);
-    expect((await customer.call("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, ...scheduled })).status).toBe(409);
+    expect((await customer.call("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, ...scheduled })).status).toBe(409);
     await p.client.must("listing.publish", { id: p.listingId, publish: false });
     const refused = await p.client.call("listing.publish", { id: p.listingId, publish: true });
     expect(refused.status).toBe(400);
@@ -385,7 +378,7 @@ describe("expired checks", () => {
     await p.client.must("listing.publish", { id: p.listingId, publish: true });
     expect(await listed()).toEqual([p.listingId]);
     expect((await listOwnListings(ctx)).find((l) => l.id === p.listingId)).toMatchObject({ category_ok: 1, checks_expired: 0 });
-    await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, ...scheduled });
+    await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, ...scheduled });
   });
 
   it("documents aren't a required check in an unregulated category, so an expired one there changes nothing", async () => {
@@ -482,7 +475,7 @@ describe("requests that can no longer happen", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward, price: "40", stripe: false });
     const customer = await signUp();
-    const { id } = await customer.must("booking.create", { mode: "auto", category_id: "cleaning", basis: "fixed", max_price_gbp: "80", address_id: await addAddress(customer, z.postcode), ...scheduled, timing });
+    const { id } = await customer.must("booking.create", { category_id: "cleaning", basis: "fixed", max_price_gbp: "80", address_id: await addAddress(customer, z.postcode), ...scheduled, timing });
     await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: false });
     expect((await booking(id)).status).toBe("unassigned");
     return { p, customer, id };
@@ -497,9 +490,8 @@ describe("requests that can no longer happen", () => {
     const z = zone();
     const q = await provider(admin, { areas: z.outward, pricing: "quote", stripe: false });
     const customer = await signUp();
-    const quoted = (await customer.must("booking.create", { mode: "manual", listing_id: q.listingId, address_id: await addAddress(customer, z.postcode), ...scheduled })).id as string;
-    await q.client.must("booking.offer", { offer_id: await pendingOffer(quoted), accept: true });
-    await q.client.must("booking.revision.propose", { booking_id: quoted, labour_gbp: "150", note: "Half a day" });
+    const quoted = (await customer.must("booking.create", { ...(await serviceFor(q.listingId)), address_id: await addAddress(customer, z.postcode), ...scheduled })).id as string;
+    await q.client.must("booking.revision.propose", { booking_id: quoted, labour_gbp: "150", note: "Half a day", available: true });
     expect((await booking(quoted)).status).toBe("quoted");
     await past(quoted);
 
@@ -510,7 +502,7 @@ describe("requests that can no longer happen", () => {
     expect((await booking(asap.id)).status).toBe("unassigned"); // ASAP requests have no start time to miss
     expect(await row("SELECT note, actor_id FROM events WHERE entity_id = ? AND type = 'cancelled'", stale.id)).toEqual({ note: "Expired before a provider was agreed", actor_id: null });
     expect((await row("SELECT title, body, kind FROM notifications WHERE user_id = ? AND link = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", stale.customer.userId, `/account/bookings/${stale.id}`))).toMatchObject({ title: "Booking cancelled", kind: "booking.cancelled" });
-    expect((await row("SELECT title FROM notifications WHERE user_id = ? AND link = ?", q.client.userId, `/provider/jobs/${quoted}`))!.title).toBe("Booking cancelled"); // the provider who quoted is told too
+    expect((await row("SELECT title FROM notifications WHERE user_id = ? AND link = ? ORDER BY created_at DESC, rowid DESC", q.client.userId, `/provider/jobs/${quoted}`))!.title).toBe("Booking cancelled"); // the provider who quoted is told too
     expect((await row("SELECT status FROM booking_revisions WHERE booking_id = ?", quoted))!.status).toBe("superseded");
     await expireStaleBookings(await admin.ctx()); // safe to run again
     expect((await row("SELECT COUNT(*) AS n FROM events WHERE entity_id = ? AND type = 'cancelled'", stale.id))!.n).toBe(1);
@@ -542,7 +534,7 @@ describe("archiving listings", () => {
 
     // A request waiting on this listing keeps it out of the archive.
     const customer = await signUp();
-    const b = await customer.must("booking.create", { mode: "manual", listing_id: id, address_id: await addAddress(customer, z.postcode), ...scheduled });
+    const b = await customer.must("booking.create", { ...(await serviceFor(id)), address_id: await addAddress(customer, z.postcode), ...scheduled });
     await p.client.must("listing.publish", { id, publish: false });
     const busy = await p.client.call("listing.archive", { id });
     expect(busy.status).toBe(409);
@@ -557,9 +549,9 @@ describe("archiving listings", () => {
     expect(archived[0].archived_at).toBeGreaterThan(0);
     expect((await searchListings(ctx, { category: "cleaning", postcode: z.postcode })).items.map((l) => l.id)).toEqual([other.listingId]);
     expect((await p.client.call("listing.publish", { id, publish: true })).status).toBe(409);
-    expect((await p.client.call("listing.save", { id, category_id: "cleaning", title: "Edited", description: "Edited while archived.", pricing_type: "fixed", price_gbp: "50", allow_manual: true, allow_auto: true })).status).toBe(409);
+    expect((await p.client.call("listing.save", { id, category_id: "cleaning", title: "Edited", description: "Edited while archived.", pricing_type: "fixed", price_gbp: "50" })).status).toBe(409);
     expect((await p.client.call("listing.archive", { id })).status).toBe(409); // already archived
-    expect((await row("SELECT listing_id FROM bookings WHERE id = ?", b.id))!.listing_id).toBe(id); // history keeps its reference
+    expect((await row("SELECT 1 AS x FROM booking_offers WHERE booking_id = ? AND listing_id = ?", b.id, id))).toBeTruthy(); // history keeps its reference
 
     await p.client.must("listing.restore", { id });
     expect(await row("SELECT status, archived_at FROM listings WHERE id = ?", id)).toEqual({ status: "draft", archived_at: null });
@@ -574,7 +566,7 @@ describe("archiving listings", () => {
 describe("provider photo", () => {
   it("can be replaced or removed, and the old file goes with it", async () => {
     const p = await provider(admin, { areas: zone().outward, stripe: false });
-    const profile = { display_name: "Pat's Cleaning", phone: "07700 900456", base_postcode: "RM9 5XX", uk_wide: true };
+    const profile = { display_name: "Pat's Cleaning", phone: "07700 900456", business_address: "1 Trade Yard, Dagenham", base_postcode: "RM9 5XX", uk_wide: true };
     const photo = () => row("SELECT avatar_key FROM provider_profiles WHERE user_id = ?", p.client.userId).then((r) => r!.avatar_key as string | null);
     expect(await p.client.must("provider.avatar.remove")).toEqual({ removed: false });
 
@@ -607,8 +599,8 @@ describe("scheduled transfer retries", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward, price: "50" });
     const customer = await signUp();
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: await addAddress(customer, z.postcode), ...scheduled });
-    await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: await addAddress(customer, z.postcode), ...scheduled });
+    await p.client.must("booking.offer", { offer_id: await pendingOffer(id), accept: true, available: true });
     await completeCheckout((await customer.must("booking.pay", { booking_id: id })).url);
     await p.client.must("booking.progress", { booking_id: id, to: "in_progress" });
     const rev = await p.client.must("booking.revision.propose", { booking_id: id, labour_gbp: "70", note: "Extra room" });

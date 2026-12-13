@@ -1,8 +1,10 @@
-import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
+import { Link, useLoaderData, useNavigate, type LoaderFunctionArgs } from "react-router";
 import { listApplications } from "~/.server/admin";
 import { pageParam, param, q, staffCtx } from "~/.server/load";
+import { applicationCategories } from "~/.server/providers";
 import { pageTitle } from "~/components/shell";
-import { Empty, FilterTabs, PageHead, Pager, SearchForm, StatusBadge } from "~/components/ui";
+import { ActionForm, DialogButton, Empty, Field, FilterTabs, PageHead, Pager, SearchForm, StatusBadge, TextareaField, toast } from "~/components/ui";
+import { ProviderFields, type ApplicationCategory } from "../provider/shared";
 import { fmtShort } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -12,7 +14,8 @@ export async function loader(args: LoaderFunctionArgs) {
   const status = param(url, "status");
   const query = param(url, "q");
   const list = await q(listApplications(ctx, { kind, status, q: query, page: pageParam(url) }));
-  return { ...list, kind, status, filtered: Boolean(status || query) };
+  const categories = kind === "provider" ? await applicationCategories(ctx.db) : [];
+  return { ...list, kind, status, filtered: Boolean(status || query), categories };
 }
 
 export const meta = () => pageTitle("Applications");
@@ -29,7 +32,8 @@ export default function AdminApplications() {
   const kindHref = (kind: string) => `?kind=${kind}${d.status ? `&status=${encodeURIComponent(d.status)}` : ""}`;
   return (
     <div className="stack stack-l">
-      <PageHead title="Applications" sub="Pending applications are listed first." />
+      <PageHead title="Applications" sub="Pending applications are listed first."
+        actions={provider && <DialogButton label="Add a provider" title="Add a provider" className="btn btn-s">{(close) => <AddProvider categories={d.categories} onDone={close} />}</DialogButton>} />
       <nav className="tabs" aria-label="Application type">
         {KINDS.map((k) => <Link key={k.value} className="tab" to={kindHref(k.value)} aria-current={d.kind === k.value ? "page" : undefined} preventScrollReset>{k.label}</Link>)}
       </nav>
@@ -77,5 +81,26 @@ export default function AdminApplications() {
       )}
       <Pager page={d.page} hasMore={d.hasMore} />
     </div>
+  );
+}
+
+/** Set up a provider who applied outside the website. They're vetted like any applicant and invited to choose a password. */
+function AddProvider({ categories, onDone }: { categories: ApplicationCategory[]; onDone: () => void }) {
+  const navigate = useNavigate();
+  return (
+    <ActionForm<{ user_id: string; invited: boolean; reason: string | null }> action="admin.provider.create" submit="Create and invite"
+      onDone={(r) => {
+        toast(r.invited ? "Provider created and invited by email." : `Provider created, but the invitation wasn't sent: ${r.reason ?? "email isn't available."} You can send it from their record later.`, !r.invited);
+        onDone();
+        navigate(`/admin/applications/provider/${r.user_id}`);
+      }}>
+      <p className="small muted">The account starts as a pending application: review their documents and categories before approving. They're emailed a link to choose their own password.</p>
+      <div className="fields-2">
+        <Field label="Contact name" name="name" maxLength={100} required />
+        <Field label="Email" name="email" type="email" maxLength={200} required />
+      </div>
+      <ProviderFields categories={categories} staff />
+      <TextareaField name="reason" label="How they applied" required maxLength={500} hint="For example “Phone call with Sam, 12 Dec”. Recorded in the audit log." style={{ minHeight: 72 }} />
+    </ActionForm>
   );
 }

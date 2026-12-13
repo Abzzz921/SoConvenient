@@ -17,16 +17,20 @@ export const meta = () => pageTitle("Bookings");
 
 /** Short staff-facing names for the stored booking statuses. */
 const STATUS: Record<string, string> = {
-  matching: "Matching", unassigned: "Unassigned", quote_requested: "Awaiting quote", quoted: "Quoted", accepted: "Awaiting payment", confirmed: "Confirmed",
+  matching: "Matching", unassigned: "Needs allocating", quote_requested: "Awaiting quotes", quoted: "Quotes sent", accepted: "Awaiting payment", confirmed: "Confirmed",
   en_route: "On the way", in_progress: "In progress", completed: "Completed", disputed: "Under review", cancelled: "Cancelled",
 };
-const FILTERS = [{ value: "", label: "All" }, { value: "exceptions", label: "Needs attention" }, ...Object.entries(STATUS).map(([value, label]) => ({ value, label }))];
+const FILTERS = [
+  { value: "", label: "All" }, { value: "exceptions", label: "Needs attention" }, { value: "open", label: "Open requests" }, { value: "upcoming", label: "Confirmed and live" },
+  ...Object.entries(STATUS).map(([value, label]) => ({ value, label })), { value: "refunded", label: "Refunded" },
+];
 
 export default function AdminBookings() {
   const d = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Bookings" sub="Newest first. “Needs attention” lists bookings with no provider, under review, or with a provider transfer on hold." />
+      <PageHead title="Bookings" sub="Newest first. Open requests and “Needs attention” list emergencies first, then the longest waiting. “Confirmed and live” is in start order."
+        actions={<Link className="btn btn-secondary btn-s" to="/admin/providers">Find providers</Link>} />
       <div className="stack">
         <FilterTabs param="status" keep={["q"]} options={FILTERS} />
         <SearchForm placeholder="Search by reference, customer or provider" keep={["status"]} />
@@ -43,11 +47,18 @@ export default function AdminBookings() {
               <tbody>
                 {d.items.map((b) => (
                   <tr key={b.id}>
-                    <td className="nowrap"><Link to={`/admin/bookings/${b.id}`}>{b.ref}</Link><span className="tiny muted" style={{ display: "block" }}>{b.category}</span></td>
+                    <td className="nowrap">
+                      <Link to={`/admin/bookings/${b.id}`}>{b.ref}</Link>{b.urgent === 1 && <> <Badge tone="orange">Emergency</Badge></>}
+                      <span className="tiny muted" style={{ display: "block" }}>{b.category} · {b.pricing_type === "quote" ? `quotation${b.quotes ? `, ${b.quotes} quote${b.quotes === 1 ? "" : "s"}` : ""}` : b.pricing_type === "hourly" ? "hourly" : "fixed price"}</span>
+                    </td>
                     <td>{b.customer}</td>
                     <td>{b.provider ?? <span className="muted">Not assigned</span>}</td>
-                    <td className="nowrap num">{fmtShort(b.start_at)}</td>
-                    <td className="right num nowrap">{b.total_pence == null ? <span className="muted">Not agreed</span> : gbp(b.total_pence)}</td>
+                    <td className="nowrap num">{b.timing === "asap" && !b.provider ? "As soon as possible" : fmtShort(b.start_at)}</td>
+                    <td className="right num nowrap">
+                      {b.total_pence == null ? <span className="muted">Not agreed</span> : gbp(b.total_pence)}
+                      {b.commission_pence != null && <span className="tiny muted" style={{ display: "block" }}>{gbp(b.commission_pence)} commission</span>}
+                      {b.refunded_pence > 0 && <span className="tiny muted" style={{ display: "block" }}>{gbp(b.refunded_pence)} refunded</span>}
+                    </td>
                     <td className="nowrap">
                       <StatusBadge status={b.status} labels={STATUS} />
                       <div className="row row-s nowrap-row">

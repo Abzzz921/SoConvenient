@@ -1,6 +1,7 @@
 // Staff/admin operations. Every sensitive change writes an audit record with the actor and reason.
-import { revokeSessionsStmt } from "./auth";
-import { all, auditStmt, bad, conflict, like, newId, notFound, notifyStmt, one, page, parseJson, run, stmt, type Ctx, type StaffRole, requireCap } from "./core";
+import { INVITED, revokeSessionsStmt, sendInvitation } from "./auth";
+import { AppError, all, audit, auditStmt, bad, can, conflict, like, newId, notFound, notifyStmt, one, page, parseJson, run, stmt, type Ctx, type StaffRole, requireCap } from "./core";
+import { DOCUMENT_KINDS, saveProviderApplication, storeDocument, type ProviderApplication } from "./providers";
 import { settleHeldFor } from "./payments";
 import { slugify, toCsv } from "./retail";
 import { RETAIL_GATES, SERVICE_GATES, SETTING_DEFS, emailConfigured, getSettings, retailReadiness, servicesReadiness, stripeConfigured, type SettingDef, type SettingKey } from "./settings";
@@ -9,7 +10,7 @@ import { RETAIL_GATES, SERVICE_GATES, SETTING_DEFS, emailConfigured, getSettings
 export async function overview(ctx: Ctx) {
   requireCap(ctx, "staff");
   const soon = ctx.now + 30 * 86_400_000;
-  const [counts, bookings, orders, money] = await Promise.all([
+  const [counts, bookings, orders, money, queue] = await Promise.all([
     one<Record<string, number>>(
       ctx.db,
       `SELECT
@@ -22,6 +23,12 @@ export async function overview(ctx: Ctx) {
         (SELECT COUNT(*) FROM listings WHERE status = 'published') AS listings,
         (SELECT COUNT(*) FROM products WHERE status = 'published') AS products,
         (SELECT COUNT(*) FROM bookings WHERE status = 'unassigned') AS bookings_unassigned,
+        (SELECT COUNT(*) FROM bookings WHERE status = 'matching') AS bookings_matching,
+        (SELECT COUNT(*) FROM bookings WHERE status = 'quote_requested') AS quotes_awaited,
+        (SELECT COUNT(*) FROM bookings WHERE status = 'quoted') AS quotes_to_compare,
+        (SELECT COUNT(*) FROM bookings WHERE status = 'accepted') AS bookings_payment_due,
+        (SELECT COUNT(*) FROM bookings WHERE status = 'confirmed') AS bookings_confirmed,
+        (SELECT COUNT(*) FROM bookings WHERE status IN ('en_route','in_progress')) AS bookings_live,
         (SELECT COUNT(*) FROM bookings WHERE status = 'disputed') AS bookings_disputed,
         (SELECT COUNT(*) FROM bookings WHERE transfer_status = 'blocked') AS transfers_blocked,
         (SELECT COUNT(*) FROM bookings WHERE status = 'completed' AND customer_confirmed_at IS NULL) AS awaiting_confirmation,
@@ -40,12 +47,21 @@ export async function overview(ctx: Ctx) {
     all<{ status: string; n: number }>(ctx.db, "SELECT status, COUNT(*) AS n FROM bookings GROUP BY status"),
     all<{ status: string; n: number }>(ctx.db, "SELECT status, COUNT(*) AS n FROM orders GROUP BY status"),
     all<{ type: string; total: number }>(ctx.db, "SELECT type, COALESCE(SUM(amount_pence), 0) AS total FROM ledger GROUP BY type"),
+    // Service requests a person should look at now: nobody to allocate, a reported problem, an emergency still open,
+    // or a paid booking whose replacement provider the customer hasn't approved yet.
+    all<{ id: string; ref: string; status: string; urgent: number; timing: string; start_at: number; created_at: number; category: string; area: string; approval: number }>(
+      ctx.db,
+      `SELECT b.id, b.ref, b.status, b.urgent, b.timing, b.start_at, b.created_at, c.name AS category, b.addr_city || ', ' || b.addr_outward AS area,
+         (b.status = 'accepted' AND b.paid_pence > 0) AS approval
+       FROM bookings b JOIN categories c ON c.id = b.category_id
+       WHERE b.status IN ('unassigned','disputed') OR (b.status = 'accepted' AND b.paid_pence > 0) OR (b.urgent = 1 AND b.provider_id IS NULL AND b.status IN ('matching','quote_requested','quoted'))
+       ORDER BY b.urgent DESC, b.created_at LIMIT 10`),
   ]);
   const m = Object.fromEntries(money.map((r) => [r.type, r.total]));
   const settings = await getSettings(ctx.db);
   const revenue = (m.commission ?? 0) + (m.retail_margin ?? 0) + (m.retail_fee ?? 0);
   return {
-    counts: counts!, bookings, orders,
+    counts: counts!, bookings, orders, queue,
     money: {
       gross: m.payment ?? 0, refunds: -(m.refund ?? 0), transfers: -((m.transfer ?? 0) + (m.transfer_reversal ?? 0)),
       commission: m.commission ?? 0, retailMargin: m.retail_margin ?? 0, retailFees: m.retail_fee ?? 0, revenue,
@@ -65,8 +81,11 @@ export async function listUsers(ctx: Ctx, input: { q?: string | null; filter?: s
   const pg = page(input, 30);
   const where: string[] = [];
   const args: (string | number)[] = [];
+  const restricted = !can(ctx.user, "providers.contact");
+  const isProvider = "EXISTS (SELECT 1 FROM provider_profiles p WHERE p.user_id = u.id)";
   if (input.q) {
-    where.push("(u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')");
+    // Without access to provider contact details, a provider can't be found (or confirmed) by email address.
+    where.push(`(u.name LIKE ? ESCAPE '\\' OR (u.email LIKE ? ESCAPE '\\'${restricted ? ` AND NOT ${isProvider}` : ""}))`);
     args.push(like(input.q.slice(0, 80)), like(input.q.slice(0, 80)));
   }
   if (input.filter === "staff") where.push("EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id)");
@@ -80,7 +99,7 @@ export async function listUsers(ctx: Ctx, input: { q?: string | null; filter?: s
       (SELECT status FROM provider_profiles p WHERE p.user_id = u.id) AS provider, (SELECT status FROM driver_profiles d WHERE d.user_id = u.id) AS driver
      FROM users u ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY u.created_at DESC LIMIT ? OFFSET ?`,
     ...args, pg.limit + 1, pg.offset);
-  return { items: items.slice(0, pg.limit), page: pg.page, hasMore: items.length > pg.limit };
+  return { items: items.slice(0, pg.limit).map((u) => (restricted && u.provider ? { ...u, email: null } : u)), page: pg.page, hasMore: items.length > pg.limit };
 }
 
 export async function getUser(ctx: Ctx, id: string) {
@@ -95,7 +114,8 @@ export async function getUser(ctx: Ctx, id: string) {
     one<{ bookings: number; orders: number; cases: number }>(ctx.db, "SELECT (SELECT COUNT(*) FROM bookings WHERE customer_id = ?1) AS bookings, (SELECT COUNT(*) FROM orders WHERE customer_id = ?1) AS orders, (SELECT COUNT(*) FROM support_cases WHERE user_id = ?1) AS cases", id),
     all<{ action: string; reason: string | null; created_at: number; actor: string | null }>(ctx.db, "SELECT a.action, a.reason, a.created_at, u.name AS actor FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id WHERE a.entity_type IN ('user','provider','driver') AND a.entity_id = ? ORDER BY a.created_at DESC LIMIT 50", id),
   ]);
-  return { user, roles: roles.map((r) => r.role), provider, driver, stats: stats!, history };
+  const restricted = !!provider && !can(ctx.user, "providers.contact");
+  return { user: restricted ? { ...user, email: null, phone: null } : user, contactRestricted: restricted, roles: roles.map((r) => r.role), provider, driver, stats: stats!, history };
 }
 
 export async function setUserStatus(ctx: Ctx, input: { user_id: string; status: "active" | "suspended"; reason: string }) {
@@ -172,7 +192,51 @@ export async function getApplication(ctx: Ctx, kind: "provider" | "driver", user
     kind === "provider" ? all<{ id: string; title: string; status: string }>(ctx.db, "SELECT id, title, status FROM listings WHERE provider_id = ? ORDER BY updated_at DESC LIMIT 50", userId) : [],
     all<{ action: string; reason: string | null; created_at: number; actor: string | null }>(ctx.db, "SELECT a.action, a.reason, a.created_at, u.name AS actor FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id WHERE a.entity_type = ? AND a.entity_id = ? ORDER BY a.created_at DESC LIMIT 50", kind, userId),
   ]);
-  return { kind, profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, user: user!, documents, removedDocuments, categories, listings, history, now: ctx.now };
+  const invited = kind === "provider" && (await one<{ password_hash: string }>(ctx.db, "SELECT password_hash FROM users WHERE id = ?", userId))?.password_hash === INVITED;
+  return { kind, invited, profile: { ...profile, areas: parseJson<string[]>(profile.areas, []) }, user: user!, documents, removedDocuments, categories, listings, history, now: ctx.now };
+}
+
+/**
+ * Staff set up a provider who applied outside the website (by phone, at an event). The account starts as a pending
+ * application to be vetted like any other, and the provider is emailed a link to choose their own password.
+ * An existing account is never taken over: its owner applies from it themselves.
+ */
+export async function createProvider(ctx: Ctx, input: ProviderApplication & { email: string; name: string; reason: string }) {
+  if (await one(ctx.db, "SELECT 1 FROM users WHERE email = ?", input.email)) throw conflict("An account already uses this email. Ask its owner to apply from their account.");
+  const id = newId("usr");
+  await run(ctx.db, "INSERT INTO users (id, email, password_hash, name, phone, created_at) VALUES (?,?,?,?,?,?)", id, input.email, INVITED, input.name, input.phone, ctx.now);
+  try {
+    await saveProviderApplication(ctx, id, input);
+  } catch (e) {
+    // Nothing else refers to the account yet, so a rejected application leaves no half-made user behind.
+    await run(ctx.db, "DELETE FROM users WHERE id = ? AND password_hash = ?", id, INVITED);
+    throw e;
+  }
+  const invite = await sendInvitation(ctx, id, input.email, input.name);
+  await audit(ctx, "provider.create", "provider", id, input.reason, { invited: invite.sent });
+  return { user_id: id, invited: invite.sent, reason: invite.reason ?? null };
+}
+
+/** Send a staff-created provider a fresh password link, while they haven't chosen a password yet. */
+export async function resendProviderInvite(ctx: Ctx, input: { user_id: string }) {
+  const u = await one<{ email: string; name: string; password_hash: string }>(ctx.db, "SELECT u.email, u.name, u.password_hash FROM users u JOIN provider_profiles p ON p.user_id = u.id WHERE u.id = ?", input.user_id);
+  if (!u) throw notFound();
+  if (u.password_hash !== INVITED) throw conflict("This provider has already set a password. They can use “Forgot password” if they need a new one.");
+  const res = await sendInvitation(ctx, input.user_id, u.email, u.name);
+  if (!res.sent) throw new AppError(503, `The invitation wasn't sent: ${res.reason ?? "the email provider didn't accept it."}`);
+  await audit(ctx, "provider.invite", "provider", input.user_id, null);
+  return {};
+}
+
+/** File a document a provider sent to SoConvenient directly. It is reviewed like any other. */
+export async function staffAddDocument(ctx: Ctx, input: { user_id: string; kind: string; upload_key: string; expires_on: string | null; note: string | null }) {
+  if (!(await one(ctx.db, "SELECT 1 FROM provider_profiles WHERE user_id = ?", input.user_id))) throw notFound();
+  const id = await storeDocument(ctx, input.user_id, { context: "provider", kind: input.kind, upload_key: input.upload_key, expires_on: input.expires_on });
+  await ctx.db.batch([
+    auditStmt(ctx, "document.add", "provider", input.user_id, input.note, { document: id, kind: input.kind }),
+    notifyStmt(ctx, input.user_id, "Document added to your profile", `SoConvenient added your ${DOCUMENT_KINDS.provider[input.kind]?.toLowerCase() ?? "document"} to your profile.`, "/provider/profile#documents"),
+  ]);
+  return { id };
 }
 
 const REVIEW_STATUS = { approve: "approved", reject: "rejected", suspend: "suspended", reinstate: "approved" } as const;

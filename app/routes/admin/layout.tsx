@@ -7,6 +7,7 @@ import { PortalShell } from "~/components/shell";
 const NAV: { to: string; label: string; icon: IconName; cap: Capability; end?: boolean }[] = [
   { to: "/admin", label: "Overview", icon: "chart", cap: "staff", end: true },
   { to: "/admin/bookings", label: "Bookings", icon: "calendar", cap: "bookings.view" },
+  { to: "/admin/providers", label: "Find providers", icon: "search", cap: "bookings.view" },
   { to: "/admin/orders", label: "Orders", icon: "bag", cap: "orders.view" },
   { to: "/admin/support", label: "Support", icon: "message", cap: "support" },
   { to: "/admin/requests", label: "Requests", icon: "sparkle", cap: "requests" },

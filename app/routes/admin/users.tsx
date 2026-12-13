@@ -56,7 +56,7 @@ export default function AdminUsers() {
                 {d.items.map((u) => (
                   <tr key={u.id}>
                     <td className="nowrap"><Link to={`/admin/users/${u.id}`}>{u.name}</Link></td>
-                    <td className="soft nowrap">{u.email}</td>
+                    <td className="soft nowrap">{u.email ?? <span className="muted">Restricted</span>}</td>
                     <td className="nowrap">{label(u.account_type)}</td>
                     <td>{roles(u) ?? <span className="muted">Customer</span>}</td>
                     <td className="nowrap"><StatusBadge status={u.status} /></td>

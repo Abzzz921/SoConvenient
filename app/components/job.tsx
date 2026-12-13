@@ -6,10 +6,12 @@ import { Icon } from "./icons";
 import { Notice, Panel, StatusBadge, api, toast, useAction } from "./ui";
 
 export const EVENT_LABELS: Record<string, string> = {
-  requested: "Request sent", offer_sent: "Offered to a provider", offer_accepted: "Provider accepted", offer_declined: "Offer declined", offer_expired: "Offer expired",
-  quote_sent: "Quote sent", quote_accepted: "Quote accepted", quote_declined: "Quote declined", change_requested: "Price change requested", change_approved: "Price change approved", change_declined: "Price change declined",
+  requested: "Request sent", provider_assigned: "Provider confirmed", staff_offered: "Our team asked a provider", offer_declined: "A provider declined", offer_expired: "A provider didn't respond in time",
+  replacement_proposed: "New provider proposed", replacement_approved: "New provider approved", replacement_declined: "Asked for a different provider",
+  quote_sent: "Quote received", quote_accepted: "Quote accepted", quote_declined: "Quote declined", change_requested: "Price change requested", change_approved: "Price change approved", change_declined: "Price change declined",
   paid: "Payment received", payment_received: "Payment received", en_route: "On the way", in_progress: "Work started", completed: "Marked as completed", completion_confirmed: "Completion confirmed",
-  cancelled: "Cancelled", disputed: "Problem reported", rematch_requested: "Looking for another provider", unassigned: "No provider available",
+  cancelled: "Cancelled", disputed: "Problem reported", rematch_requested: "Asked more providers", unassigned: "Passed to our team",
+  provider_released: "Provider changed by SoConvenient", confirmed_with_replacement: "Confirmed with the new provider", switched_to_quotes: "Changed to a quotation request", staff_quote: "Quote recorded by staff",
   placed: "Order placed", assigned: "Shopper assigned", shopping: "Shopping started", item_unavailable: "Item unavailable", substitution_proposed: "Replacement suggested", price_change_proposed: "Higher shelf price found",
   substitution_approved: "Replacement approved", price_change_approved: "Price change approved", substitution_rejected: "Replacement declined", substitution_expired: "No reply — item removed",
   purchased: "Items purchased", delivered: "Delivered", refund: "Refund issued", refunded: "Refund issued",

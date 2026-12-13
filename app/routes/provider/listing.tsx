@@ -9,7 +9,7 @@ import { durationLabel, fileUrl, fmtDate, penceToInput } from "~/shared/format";
 
 interface ListingRow {
   id: string; category_id: string; title: string; description: string; pricing_type: "fixed" | "hourly" | "quote"; price_pence: number | null; min_minutes: number | null;
-  duration_minutes: number; urgent_available: number; urgent_price_pence: number | null; allow_manual: number; allow_auto: number; status: string; moderation_note: string | null;
+  duration_minutes: number; urgent_available: number; urgent_price_pence: number | null; status: string; moderation_note: string | null;
   image_key: string | null; updated_at: number;
 }
 
@@ -24,7 +24,7 @@ export async function loader(args: LoaderFunctionArgs) {
     if (!row) throw data({ message: "Not found." }, { status: 404 });
     listing = {
       id: row.id, category_id: row.category_id, title: row.title, description: row.description, pricing_type: row.pricing_type, price_pence: row.price_pence, min_minutes: row.min_minutes,
-      duration_minutes: row.duration_minutes, urgent_available: row.urgent_available, urgent_price_pence: row.urgent_price_pence, allow_manual: row.allow_manual, allow_auto: row.allow_auto,
+      duration_minutes: row.duration_minutes, urgent_available: row.urgent_available, urgent_price_pence: row.urgent_price_pence,
       status: row.status, moderation_note: row.moderation_note, image_key: row.image_key, updated_at: row.updated_at,
     };
   }
@@ -45,7 +45,7 @@ export default function ProviderListing() {
   return (
     <div className="stack stack-l">
       <PageHead back="/provider/listings" backLabel="Listings" title={l ? l.title : "New listing"}
-        sub={l ? `Last updated ${fmtDate(l.updated_at)}` : "Saved as a draft. Customers see nothing until you publish it."}
+        sub={l ? `Last updated ${fmtDate(l.updated_at)}` : "Saved as a draft. You're offered work for it once you publish it."}
         actions={l ? <StatusBadge status={l.status} /> : undefined} />
       {l && <Visibility listing={l} categoryOk={d.categoryOk} />}
       {d.categories.length === 0 && (
@@ -63,14 +63,14 @@ function Visibility({ listing: l, categoryOk }: { listing: ListingRow; categoryO
   }
   return (
     <Panel title="Visibility" actions={l.status === "published"
-      ? <ActionButton action="listing.publish" body={{ id: l.id, publish: false }} className="btn btn-secondary btn-s" confirm="Unpublish this listing? Customers won't be able to find or book it until you publish it again." confirmLabel="Unpublish" success="Listing unpublished.">Unpublish</ActionButton>
+      ? <ActionButton action="listing.publish" body={{ id: l.id, publish: false }} className="btn btn-secondary btn-s" confirm="Unpublish this listing? You won't be offered work for it until you publish it again." confirmLabel="Unpublish" success="Listing unpublished.">Unpublish</ActionButton>
       : <ActionButton action="listing.publish" body={{ id: l.id, publish: true }} className="btn btn-s" success="Listing published." disabled={!categoryOk}>Publish listing</ActionButton>}>
       <div className="stack stack-s">
         {l.status === "published"
           ? categoryOk
-            ? <p className="small soft">Published. Customers can find this listing.</p>
-            : <Notice tone="warn">Published, but hidden from customers because your approval for its category is missing or has expired.</Notice>
-          : <p className="small soft">Draft. Customers can't see this listing yet.</p>}
+            ? <p className="small soft">Published. You can be matched with customers who need this.</p>
+            : <Notice tone="warn">Published, but you aren't being matched because your approval for its category is missing or has expired.</Notice>
+          : <p className="small soft">Draft. You aren't offered work for this yet.</p>}
         {l.moderation_note && <p className="small soft">Note from SoConvenient: {l.moderation_note}</p>}
       </div>
     </Panel>
@@ -143,12 +143,6 @@ function Editor({ d }: { d: Data }) {
             <MoneyField label={pricing === "hourly" ? "Urgent hourly rate" : "Urgent price"} name="urgent_price_gbp" defaultValue={penceToInput(l?.urgent_price_pence)}
               hint="Optional. Charged instead of your normal price when a customer books this as urgent. Leave blank to keep your normal price." />
           )}
-        </fieldset>
-
-        <fieldset className="stack stack-s">
-          <legend>How can customers book this?</legend>
-          <Check name="allow_manual" defaultChecked={l ? l.allow_manual === 1 : true}>Customers can choose me directly from this listing</Check>
-          <Check name="allow_auto" defaultChecked={l ? l.allow_auto === 1 : true}>Include this listing in automatic matching</Check>
         </fieldset>
 
         <div className="field">

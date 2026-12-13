@@ -128,10 +128,11 @@ export function milesBetween(a: { lat: number; lng: number }, b: { lat: number; 
 
 export const BOOKING_STATUS: Record<string, string> = {
   matching: "Finding a provider",
-  unassigned: "No provider available",
-  quote_requested: "Awaiting quote",
-  quoted: "Quote received",
-  accepted: "Accepted — payment due",
+  unassigned: "With our team",
+  quote_requested: "Awaiting quotes",
+  quoted: "Quotes to compare",
+  accepted: "Payment due",
+  awaiting_approval: "Approve new provider", // a paid booking whose replacement provider the customer hasn't approved yet
   confirmed: "Confirmed",
   en_route: "Provider on the way",
   in_progress: "In progress",
@@ -139,6 +140,20 @@ export const BOOKING_STATUS: Record<string, string> = {
   cancelled: "Cancelled",
   disputed: "Under review",
 };
+/** The four ways to book, derived from what the request asks for. */
+export const bookingKind = (b: { urgent: boolean | number; pricing_type: string | null; timing: string }) =>
+  b.urgent ? "Emergency" : b.pricing_type === "quote" ? "Quotation" : b.timing === "asap" ? "Instant" : "Scheduled";
+
+/** How soon a provider can say they will arrive for an as-soon-as-possible job. */
+export const ARRIVAL_CHOICES = [15, 30, 45, 60, 90, 120, 180, 240, 480, 1440];
+
+/** True when free text gives away a phone number, email address or web link. Amounts, dates and postcodes are fine. */
+export function containsContact(text: string | null | undefined): boolean {
+  if (!text) return false;
+  if (/[^\s@]+\s?@\s?[^\s@]+\.[a-z]{2,}/i.test(text) || /(https?:\/\/|www\.)\S+/i.test(text) || /\b[a-z0-9-]+\.(com|co\.uk|uk|org|net|io)\b/i.test(text)) return true;
+  return (text.match(/(?:\+44|\(?0)[\d\s().-]{8,}/g) ?? []).some((m) => { const n = m.replace(/\D/g, "").length; return n >= 10 && n <= 14; });
+}
+
 export const ORDER_STATUS: Record<string, string> = {
   pending_payment: "Awaiting payment",
   placed: "Placed",

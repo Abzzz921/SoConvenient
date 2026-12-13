@@ -14,7 +14,7 @@ export async function loader(args: LoaderFunctionArgs) {
   const ws = await q(getProviderWorkspace(ctx));
   if (!ws) throw redirect("/provider");
   const p = ws.profile as unknown as ProviderProfile;
-  return { online: p.online === 1, autoAccept: p.auto_accept === 1, availability: ws.availability, blocks: ws.blocks, today: londonParts(ctx.now).date };
+  return { online: p.online === 1, availability: ws.availability, blocks: ws.blocks, today: londonParts(ctx.now).date };
 }
 
 export const meta = () => pageTitle("Availability");
@@ -30,11 +30,7 @@ export default function ProviderAvailability() {
         <div className="rows">
           <Switch title="Online now" on={d.online} onLabel="Online" offLabel="Offline" field="online"
             turnOn="Go online" turnOff="Go offline" doneOn="You're now online." doneOff="You're now offline.">
-            ASAP and urgent requests are only offered while you're online. Scheduled bookings use your working hours either way.
-          </Switch>
-          <Switch title="Auto-accept" on={d.autoAccept} onLabel="On" offLabel="Off" field="auto_accept"
-            turnOn="Turn on" turnOff="Turn off" doneOn="Auto-accept is on." doneOff="Auto-accept is off.">
-            When on, a job you're eligible for is accepted for you as soon as it's offered, without waiting for your answer.
+            Instant and emergency requests are only offered while you're online. Scheduled bookings use your working hours either way.
           </Switch>
         </div>
       </Panel>
@@ -84,7 +80,7 @@ function toMs(date: unknown, time: unknown): number | undefined {
 }
 
 function Switch({ title, on, onLabel, offLabel, field, turnOn, turnOff, doneOn, doneOff, children }: {
-  title: string; on: boolean; onLabel: string; offLabel: string; field: "online" | "auto_accept"; turnOn: string; turnOff: string; doneOn: string; doneOff: string; children: React.ReactNode;
+  title: string; on: boolean; onLabel: string; offLabel: string; field: "online"; turnOn: string; turnOff: string; doneOn: string; doneOff: string; children: React.ReactNode;
 }) {
   return (
     <section className="row between" style={{ padding: "13px 18px" }}>

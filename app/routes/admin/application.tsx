@@ -1,10 +1,11 @@
+import { useState } from "react";
 import { data, Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { getApplication } from "~/.server/admin";
 import { can } from "~/.server/core";
 import { q, staffCtx } from "~/.server/load";
 import { DOCUMENT_KINDS } from "~/.server/providers";
 import { pageTitle } from "~/components/shell";
-import { ActionButton, ActionForm, Badge, DialogButton, Field, FileLinks, Notice, PageHead, Panel, SelectField, StatusBadge, TextareaField, Timeline, type AskField } from "~/components/ui";
+import { ActionButton, ActionForm, Badge, DialogButton, Field, FieldError, FileLinks, Notice, PageHead, Panel, SelectField, StatusBadge, TextareaField, Timeline, Uploader, type AskField } from "~/components/ui";
 import { fmtDate, fmtDateTime, fmtShort, label } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
@@ -22,14 +23,14 @@ export async function loader(args: LoaderFunctionArgs) {
     profile: {
       status: a.profile.status, areas: a.profile.areas,
       display_name: str("display_name"), legal_name: str("legal_name"), type: str("type"), company_number: str("company_number"), bio: str("bio"),
-      phone: str("phone"), base_postcode: str("base_postcode"), uk_wide: num("uk_wide") === 1,
+      phone: str("phone"), business_address: str("business_address"), base_postcode: str("base_postcode"), uk_wide: num("uk_wide") === 1,
       review_reason: str("review_reason"), reviewed_at: num("reviewed_at"), submitted_at: num("submitted_at"),
-      online: num("online") === 1, auto_accept: num("auto_accept") === 1,
+      online: num("online") === 1,
       stripe: { connected: str("stripe_account_id") != null, details: num("stripe_details_submitted") === 1, transfers: num("stripe_transfers_enabled") === 1, payouts: num("stripe_payouts_enabled") === 1 },
       vehicle: str("vehicle"), checks_expire_at: num("checks_expire_at"), available: num("available") === 1, staff_shopper: num("is_staff_shopper") === 1,
       payout_hold_reason: str("payout_hold_reason"), payout_hold_at: num("payout_hold_at"), payout_hold_by: str("payout_hold_by"),
     },
-    user: a.user, documents: a.documents, removedDocuments: a.removedDocuments, categories: a.categories, listings: a.listings, history: a.history, now: a.now,
+    user: a.user, invited: a.invited, documents: a.documents, removedDocuments: a.removedDocuments, categories: a.categories, listings: a.listings, history: a.history, now: a.now,
     docKinds: DOCUMENT_KINDS[kind],
     canFinance: can(ctx.user, "finance"),
     canUsers: can(ctx.user, "users.view"),
@@ -47,6 +48,7 @@ const AUDIT_LABELS: Record<string, string> = {
   "provider.payout_hold": "Payouts put on hold", "provider.payout_release": "Payout hold released",
   "driver.approve": "Application approved", "driver.reject": "Application rejected", "driver.suspend": "Shopper/driver suspended", "driver.reinstate": "Shopper/driver reinstated",
   "driver.provision_staff": "Provisioned as staff shopper",
+  "provider.create": "Account set up by SoConvenient", "provider.invite": "Invitation sent", "document.add": "Document filed by SoConvenient",
 };
 const auditLabel = (action: string) => AUDIT_LABELS[action] ?? action.replace(/[._]/g, " ");
 
@@ -134,6 +136,7 @@ function Documents({ d }: { d: Data }) {
           ))}
         </div>
       )}
+      {d.kind === "provider" && <StaffDocument d={d} />}
       {d.removedDocuments.length > 0 && (
         <div className="panel-body rule stack stack-s">
           <span className="label">Removed by the applicant</span>
@@ -150,6 +153,35 @@ function Documents({ d }: { d: Data }) {
         </div>
       )}
     </Panel>
+  );
+}
+
+/** A document the provider sent to SoConvenient directly (by email or in person), filed for review like any other. */
+function StaffDocument({ d }: { d: Data }) {
+  const [round, setRound] = useState(0);
+  return (
+    <div className="panel-body rule">
+      <DialogButton label="File a document for this provider" title="File a document" className="btn btn-secondary btn-s">
+        {(close) => (
+          <ActionForm action="admin.document.add" extra={{ user_id: d.id }} submit="File document" success="Document filed. Review it below." onDone={() => { setRound((n) => n + 1); close(); }}>
+            <p className="small muted">Use this for a document the provider sent us directly. It is added to their profile, they're told, and it still needs your review.</p>
+            <div className="fields-2">
+              <SelectField label="Document type" name="kind" defaultValue="" required>
+                <option value="" disabled>Choose a type</option>
+                {Object.entries(d.docKinds).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+              </SelectField>
+              <Field label="Expiry date" name="expires_on" type="date" hint="Only if the document has one." />
+            </div>
+            <div className="field">
+              <span className="label">File</span>
+              <Uploader key={round} name="upload_key" purpose="document" pdf label="Choose a file" />
+              <FieldError name="upload_key" />
+            </div>
+            <TextareaField name="note" label="How it was received (optional)" maxLength={500} hint="Recorded in the audit log." />
+          </ActionForm>
+        )}
+      </DialogButton>
+    </div>
   );
 }
 
@@ -258,6 +290,7 @@ export default function AdminApplication() {
               {provider && <><dt>Applying as</dt><dd>{p.type ? label(p.type) : "—"}</dd></>}
               {provider && p.company_number && <><dt>Company number</dt><dd>{p.company_number}</dd></>}
               <dt>Phone</dt><dd>{p.phone}</dd>
+              {provider && <><dt>Business address</dt><dd style={{ whiteSpace: "pre-wrap" }}>{p.business_address ?? <span className="muted">Not given. Can't be matched until it is</span>}</dd></>}
               <dt>Base postcode</dt><dd>{p.base_postcode}</dd>
               <dt>Service area</dt>
               <dd>
@@ -267,7 +300,7 @@ export default function AdminApplication() {
               {!provider && <><dt>Checks</dt><dd><Expiry at={p.checks_expire_at} now={d.now} /></dd></>}
               {!provider && <><dt>Availability</dt><dd>{p.available ? "Available for orders now" : "Not available"}</dd></>}
               {provider && <><dt>About</dt><dd style={{ whiteSpace: "pre-wrap" }}>{p.bio ?? <span className="muted">Not provided</span>}</dd></>}
-              {provider && <><dt>Working status</dt><dd>{p.online ? "Online" : "Offline"}{p.auto_accept ? " · auto-accept on" : ""}</dd></>}
+              {provider && <><dt>Working status</dt><dd>{p.online ? "Online" : "Offline"}</dd></>}
               {provider && (
                 <>
                   <dt>Stripe account</dt>
@@ -317,6 +350,12 @@ export default function AdminApplication() {
                 <dt>Account</dt><dd><StatusBadge status={d.user.status} /></dd>
                 <dt>Joined</dt><dd>{fmtDate(d.user.created_at)}</dd>
               </dl>
+              {d.invited && (
+                <div className="stack stack-s">
+                  <Notice tone="info">Set up by SoConvenient. The provider hasn't chosen a password yet, so they can't sign in until they use their invitation link.</Notice>
+                  <div><ActionButton action="admin.provider.invite" body={{ user_id: d.id }} className="btn btn-secondary btn-s" success="Invitation sent.">Send a new invitation</ActionButton></div>
+                </div>
+              )}
               {d.canUsers && <div><Link className="btn btn-secondary btn-s" to={`/admin/users/${d.id}`}>Open user record</Link></div>}
             </div>
           </Panel>

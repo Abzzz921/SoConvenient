@@ -6,7 +6,7 @@ import { emailConfigured } from "~/.server/settings";
 import { Icon } from "~/components/icons";
 import { pageTitle, useRoot } from "~/components/shell";
 import { ActionButton, Empty, Notice, PageHead, Panel, StatusBadge } from "~/components/ui";
-import { BOOKING_STATUS, ORDER_STATUS, fmtShort, fmtSlot, gbp } from "~/shared/format";
+import { BOOKING_STATUS, ORDER_STATUS, bookingKind, fmtShort, fmtSlot, gbp } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
   const ctx = await userCtx(args);
@@ -21,7 +21,7 @@ export default function AccountHome() {
   const { user } = useRoot();
   return (
     <div className="stack stack-l">
-      <PageHead title="Your account" sub={user ? `${user.name} · ${user.email}` : undefined} actions={<><Link className="btn" to="/services">Book a service</Link><Link className="btn btn-secondary" to="/shop">Shop</Link></>} />
+      <PageHead title="Your account" sub={user ? `${user.name} · ${user.email}` : undefined} actions={<><Link className="btn" to="/book">Book a service</Link><Link className="btn btn-secondary" to="/shop">Shop</Link></>} />
       {user && !user.emailVerified && (
         <Notice tone="warn" icon="mail">
           <div className="row between">
@@ -35,7 +35,7 @@ export default function AccountHome() {
           <div className="rows">
             {bookings.map((b) => (
               <Link key={b.id} className="rowlink" to={`/account/bookings/${b.id}`}>
-                <div className="grow"><div className="strong">{b.title ?? b.category}</div><div className="small muted">{b.ref} · {b.timing === "asap" ? "ASAP" : fmtShort(b.start_at)}{b.provider ? ` · ${b.provider}` : ""}</div></div>
+                <div className="grow"><div className="strong">{b.category}</div><div className="small muted">{b.ref} · {bookingKind(b)} · {b.timing === "asap" && b.total_pence == null ? "As soon as possible" : fmtShort(b.start_at)}</div></div>
                 <StatusBadge status={b.status} labels={BOOKING_STATUS} /><Icon name="chevron-right" size={18} className="chev" />
               </Link>
             ))}

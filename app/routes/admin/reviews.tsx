@@ -59,10 +59,10 @@ export default function AdminReviews() {
               <div className="row row-s">
                 {r.status === "published" ? (
                   <ActionButton action="admin.review.moderate" body={{ id: r.id, action: "hide" }} ask={[REASON]} className="btn btn-danger btn-s" title="Hide review"
-                    confirm="The review is removed from the provider's public profile and rating." success="Review hidden">Hide review</ActionButton>
+                    confirm="The review is removed from the provider's rating and record." success="Review hidden">Hide review</ActionButton>
                 ) : (
                   <ActionButton action="admin.review.moderate" body={{ id: r.id, action: "publish" }} ask={[REASON]} className="btn btn-secondary btn-s" title="Publish review"
-                    confirm="The review becomes visible on the provider's public profile again." success="Review published">Publish again</ActionButton>
+                    confirm="The review counts towards the provider's rating again." success="Review published">Publish again</ActionButton>
                 )}
                 {r.reported_at != null && !r.handled && (
                   <ActionButton action="admin.review.moderate" body={{ id: r.id, action: "dismiss" }} ask={[REASON]} className="btn btn-secondary btn-s" title="Dismiss report"

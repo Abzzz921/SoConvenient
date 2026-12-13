@@ -151,7 +151,7 @@ describe("authorisation", () => {
       ["listing.publish", { id: "lst_x", publish: true }],
       ["provider.flags", { online: true }],
       ["driver.accept", { order_id: "ord_x" }],
-      ["booking.offer", { offer_id: "off_x", accept: true }],
+      ["booking.offer", { offer_id: "off_x", accept: true, available: true }],
     ] as const) expect((await customer.call(action, body)).status, action).toBe(403);
     expect((await customer.get("/api/export/ledger.csv")).status).toBe(403);
     expect((await anon().get("/api/export/ledger.csv")).status).toBe(401);

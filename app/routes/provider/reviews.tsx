@@ -1,6 +1,6 @@
-import { Link, redirect, useLoaderData, type LoaderFunctionArgs } from "react-router";
+import { redirect, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { q, userCtx } from "~/.server/load";
-import { getPublicProvider } from "~/.server/providers";
+import { getProviderRecord } from "~/.server/providers";
 import { Stars } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
 import { ActionButton, Empty, PageHead, Panel, Stat } from "~/components/ui";
@@ -9,22 +9,20 @@ import { fmtDate } from "~/shared/format";
 export async function loader(args: LoaderFunctionArgs) {
   const ctx = await userCtx(args);
   if (ctx.user.provider !== "approved") throw redirect("/provider");
-  // The same read model customers see on the public profile: published reviews only.
-  const pub = await q(getPublicProvider(ctx, ctx.user.id));
-  if (!pub) throw redirect("/provider");
-  return { providerId: ctx.user.id, reviews: pub.reviews, stats: pub.stats };
+  const record = await q(getProviderRecord(ctx, ctx.user.id));
+  if (!record) throw redirect("/provider");
+  return { reviews: record.reviews, stats: record.stats };
 }
 
 export const meta = () => pageTitle("Reviews");
 
 export default function ProviderReviews() {
-  const { providerId, reviews, stats } = useLoaderData<typeof loader>();
+  const { reviews, stats } = useLoaderData<typeof loader>();
   return (
     <div className="stack stack-l">
-      <PageHead title="Reviews" sub="Only the customer of a completed booking can leave a review, once."
-        actions={<Link className="btn btn-secondary btn-s" to={`/pro/${providerId}`}>View public profile</Link>} />
+      <PageHead title="Reviews" sub="Only the customer of a completed booking can leave a review, once." />
       {stats.review_count === 0 ? (
-        <Empty title="No reviews yet">Reviews show here and on your public profile.</Empty>
+        <Empty title="No reviews yet">Your average rating is shown next to your quotes, without your name.</Empty>
       ) : (
         <>
           <div className="stats">

@@ -22,8 +22,9 @@ export default function Product() {
     <div className="wrap section-tight">
       <div className="stack stack-l">
         <Link className="back" to={`/shop/${branch.slug}`}><Icon name="arrow-left" size={16} />{branch.name}</Link>
-        <div className="grid cols-2" style={{ "--gap": "clamp(20px, 4vw, 56px)", alignItems: "start" } as React.CSSProperties}>
-          <div className="pcard"><div className="pimg">{p.image_key ? <img src={fileUrl(p.image_key)} alt={p.name} /> : <Icon name="bag" size={64} strokeWidth={1} />}</div></div>
+        {/* Without a licensed photograph the page is text only: no stand-in picture. */}
+        <div className={p.image_key ? "grid cols-2" : undefined} style={{ "--gap": "clamp(20px, 4vw, 56px)", alignItems: "start", maxWidth: p.image_key ? undefined : 640 } as React.CSSProperties}>
+          {p.image_key && <div className="pcard"><div className="pimg"><img src={fileUrl(p.image_key)} alt={p.name} /></div></div>}
           <div className="stack stack-l">
             <header className="stack stack-s">
               <h1>{p.name}</h1>

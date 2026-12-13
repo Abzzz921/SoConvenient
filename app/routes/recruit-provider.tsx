@@ -27,13 +27,13 @@ export default function RecruitProvider() {
       ? <Link className={className} to="/provider">Start your application</Link>
       : <Link className={className} to="/register?next=%2Fprovider">Create an account to apply</Link>;
   const control = [
-    ["Your prices", "Fixed, hourly or quoted. You can set a different price for urgent jobs."],
+    ["Your prices", "Fixed, hourly or quoted. You can set a different price for emergencies."],
     ["Your diary", "Weekly hours and blocked dates. You're never offered a job that clashes with one you've accepted."],
-    ["Your jobs", "Accept or decline each request, or switch on automatic acceptance for work that fits your listing."],
+    ["Your jobs", "We send you requests that fit your services, hours and area. Confirm, quote or decline each one."],
     ["Your area", "The whole UK or the postcode areas you choose."],
   ];
   const asked = [
-    ["Approval before you're listed", "Nobody appears on SoConvenient until our team has approved them. Regulated work needs evidence that you're qualified, and we re-check it when it expires."],
+    ["Approval before you work", "Nobody is offered work until our team has approved them. Regulated work needs evidence that you're qualified, and we re-check it when it expires."],
     ["A payout account with Stripe", "Payouts run through Stripe, which checks your identity and bank details directly. We never see or store your bank details."],
     ["Prices agreed in the booking", "Quotes and price changes are approved by the customer before any extra is charged. Keep messages inside the booking so there's a record if anything goes wrong."],
     ...(tips ? [["Tips are yours", "Customers can add an optional tip. All of it goes to you, with no commission."]] : []),

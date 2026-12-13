@@ -82,7 +82,11 @@ async function mayRead(ctx: Ctx, up: UploadRow): Promise<boolean> {
   if (up.purpose === "document") return can(user, "applications");
   if (up.entity_type === "booking" && up.entity_id) {
     if (can(user, "bookings.view")) return true;
-    return Boolean(await one(ctx.db, "SELECT 1 FROM bookings WHERE id = ? AND (customer_id = ? OR provider_id = ?)", up.entity_id, user.id, user.id));
+    if (await one(ctx.db, "SELECT 1 FROM bookings WHERE id = ? AND (customer_id = ? OR provider_id = ?)", up.entity_id, user.id, user.id)) return true;
+    // Providers asked to quote or confirm need to see the job first. Evidence of finished work is never part of that.
+    return up.purpose === "booking_photo" && Boolean(await one(ctx.db,
+      `SELECT 1 FROM booking_offers o JOIN bookings b ON b.id = o.booking_id WHERE b.id = ? AND o.provider_id = ? AND b.provider_id IS NULL
+       AND b.status IN ('matching','quote_requested','quoted') AND (o.status = 'accepted' OR (o.status = 'pending' AND o.expires_at > ?))`, up.entity_id, user.id, ctx.now));
   }
   if (up.entity_type === "order" && up.entity_id) {
     if (can(user, "orders.view")) return true;
@@ -110,7 +114,8 @@ export async function serveFile(ctx: Ctx, key: string): Promise<Response> {
     headers: {
       "Content-Type": up.content_type,
       "Content-Length": String(object.size),
-      "Content-Disposition": `inline; filename="${(up.filename ?? "file").replace(/"/g, "")}"`,
+      // The original filename can name its owner, so only they and staff are given it.
+      "Content-Disposition": `inline; filename="${(!isPublic && ctx.user && (up.user_id === ctx.user.id || can(ctx.user, "staff")) ? (up.filename ?? "file") : "file").replace(/"/g, "")}"`,
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "Cache-Control": isPublic ? "public, max-age=31536000, immutable" : "private, no-store",

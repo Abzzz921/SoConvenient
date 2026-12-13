@@ -2,7 +2,6 @@ import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { staffListListings } from "~/.server/admin";
 import { can } from "~/.server/core";
 import { pageParam, param, q, staffCtx } from "~/.server/load";
-import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
 import { ActionButton, Empty, FilterTabs, PageHead, Pager, SearchForm, StatusBadge } from "~/components/ui";
 import { fmtShort, gbp } from "~/shared/format";
@@ -53,11 +52,7 @@ export default function AdminListings() {
                 {d.items.map((l) => (
                   <tr key={l.id}>
                     <td style={{ minWidth: 220 }}>
-                      <div className="strong">
-                        {l.status === "published"
-                          ? <a href={`/listing/${l.id}`} target="_blank" rel="noreferrer" className="row row-s nowrap-row" style={{ display: "inline-flex" }}>{l.title}<Icon name="external" size={14} /></a>
-                          : l.title}
-                      </div>
+                      <div className="strong">{l.title}</div>
                       <div className="small muted">{l.category}</div>
                       {l.moderation_note && <div className="small soft" style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>Moderation note: {l.moderation_note}</div>}
                     </td>

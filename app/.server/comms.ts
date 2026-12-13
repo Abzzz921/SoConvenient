@@ -1,5 +1,6 @@
 // Addresses, messaging, notifications, support cases, custom requests and live location.
 import { AppError, alertStaff, all, auditStmt, bad, can, conflict, eventStmt, like, newId, newRef, notFound, notifyStmt, one, page, rateLimit, run, staffWith, stmt, type Ctx, requireCap } from "./core";
+import { containsContact } from "~/shared/format";
 import { sendEmail } from "./email";
 import { lookupPostcode } from "./providers";
 
@@ -32,16 +33,16 @@ export const listAddresses = (ctx: Ctx) =>
 
 // Threads ---------------------------------------------------------------------
 export type ThreadType = "booking" | "order" | "case" | "request";
-interface ThreadAccess { role: "customer" | "worker" | "staff"; recipients: string[]; link: (userId: string) => string; label: string; open: boolean }
+interface ThreadAccess { role: "customer" | "worker" | "staff"; recipients: string[]; link: (userId: string) => string; label: string; open: boolean; /** Not paid for yet, so contact details stay out of it. */ unpaid?: boolean }
 
 /** Who may read and write a thread. Unrelated users get a 404 so existence is never revealed. */
 async function threadAccess(ctx: Ctx, type: ThreadType, id: string): Promise<ThreadAccess> {
   const user = ctx.user!;
   if (type === "booking") {
-    const b = await one<{ customer_id: string; provider_id: string | null; ref: string; status: string }>(ctx.db, "SELECT customer_id, provider_id, ref, status FROM bookings WHERE id = ?", id);
+    const b = await one<{ customer_id: string; provider_id: string | null; ref: string; status: string; paid_pence: number }>(ctx.db, "SELECT customer_id, provider_id, ref, status, paid_pence FROM bookings WHERE id = ?", id);
     if (!b) throw notFound();
     const link = (u: string) => (u === b.customer_id ? `/account/bookings/${id}` : `/provider/jobs/${id}`);
-    const base = { link, label: `booking ${b.ref}`, open: Boolean(b.provider_id) && b.status !== "cancelled" };
+    const base = { link, label: `booking ${b.ref}`, open: Boolean(b.provider_id) && b.status !== "cancelled", unpaid: b.paid_pence === 0 };
     if (b.customer_id === user.id) return { ...base, role: "customer", recipients: b.provider_id ? [b.provider_id] : [] };
     if (b.provider_id === user.id) return { ...base, role: "worker", recipients: [b.customer_id] };
     if (can(user, "bookings.view")) return { ...base, open: true, role: "staff", recipients: [b.customer_id, ...(b.provider_id ? [b.provider_id] : [])] };
@@ -79,7 +80,7 @@ export async function getThread(ctx: Ctx, type: ThreadType, id: string) {
     type, id);
   return {
     open: access.open, role: access.role,
-    messages: messages.map((m) => ({ id: m.id, mine: m.sender_id === ctx.user!.id, sender: m.staff && access.role !== "staff" ? "SoConvenient support" : (m.sender?.split(" ")[0] ?? "Guest"), staff: m.staff === 1, body: m.body, created_at: m.created_at })),
+    messages: messages.map((m) => ({ id: m.id, mine: m.sender_id === ctx.user!.id, sender: m.staff && access.role !== "staff" ? "SoConvenient support" : type === "booking" && access.role === "customer" && m.sender_id !== ctx.user!.id ? "Your provider" : (m.sender?.split(" ")[0] ?? "Guest"), staff: m.staff === 1, body: m.body, created_at: m.created_at })),
   };
 }
 
@@ -87,6 +88,7 @@ export async function sendMessage(ctx: Ctx, input: { type: ThreadType; id: strin
   const user = ctx.user!;
   const access = await threadAccess(ctx, input.type, input.id);
   if (!access.open) throw conflict("Messaging isn't available for this yet.");
+  if (access.unpaid && access.role !== "staff" && containsContact(input.body)) throw bad("Please leave out phone numbers, email addresses and links until the booking is paid for. You can arrange everything here.", { body: "Remove contact details." });
   await rateLimit(ctx, `msg:${user.id}`, 60, 600);
   await ctx.db.batch([
     stmt(ctx.db, "INSERT INTO messages (id, entity_type, entity_id, sender_id, body, created_at) VALUES (?,?,?,?,?,?)", newId("msg"), input.type, input.id, user.id, input.body, ctx.now),
@@ -118,6 +120,10 @@ export async function listNotifications(ctx: Ctx, input: { page?: number | null 
     ctx.db, "SELECT id, title, body, link, read_at, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?", ctx.user!.id, pg.limit + 1, pg.offset);
   return { items: items.slice(0, pg.limit), page: pg.page, hasMore: items.length > pg.limit, now: ctx.now };
 }
+/** Unread alerts about one area of the account (e.g. the provider portal), newest first, for a dashboard. */
+export const unreadNotifications = (ctx: Ctx, linkPrefix: string, limit = 5) =>
+  all<{ id: string; title: string; body: string | null; link: string | null; created_at: number }>(
+    ctx.db, "SELECT id, title, body, link, created_at FROM notifications WHERE user_id = ? AND read_at IS NULL AND link LIKE ? ORDER BY created_at DESC, rowid DESC LIMIT ?", ctx.user!.id, `${linkPrefix}%`, limit);
 export async function unreadCount(ctx: Ctx): Promise<number> {
   if (!ctx.user) return 0;
   return (await one<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL", ctx.user.id))?.n ?? 0;

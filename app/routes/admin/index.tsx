@@ -5,7 +5,7 @@ import { q, staffCtx } from "~/.server/load";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
 import { Badge, Blockers, Money, PageHead, Panel, Stat, StatusBadge } from "~/components/ui";
-import { BOOKING_STATUS, ORDER_STATUS } from "~/shared/format";
+import { BOOKING_STATUS, ORDER_STATUS, fmtShort } from "~/shared/format";
 
 export async function loader(args: LoaderFunctionArgs) {
   const ctx = await staffCtx(args, "staff");
@@ -14,6 +14,7 @@ export async function loader(args: LoaderFunctionArgs) {
   return {
     counts: o.counts,
     bookings: o.bookings,
+    queue: can(ctx.user, "bookings.view") ? o.queue : [],
     orders: o.orders,
     // Money totals are only sent to staff who may open the finance section.
     money: finance ? o.money : null,
@@ -85,15 +86,43 @@ function Ready({ label, ok, blockers }: { label: string; ok: boolean; blockers: 
 }
 
 export default function AdminOverview() {
-  const { counts: c, bookings, orders, money, config, caps } = useLoaderData<typeof loader>();
+  const { counts: c, bookings, orders, queue, money, config, caps } = useLoaderData<typeof loader>();
   const waiting = c.bookings_unassigned + c.bookings_disputed + c.transfers_blocked + c.orders_unassigned + c.orders_awaiting_sub + c.providers_pending + c.categories_pending
     + c.drivers_pending + c.documents_pending + c.approvals_expiring + c.cases_open + c.requests_new + c.reviews_reported + c.refunds_failed + c.payment_alerts + c.cancelled_unrefunded;
   return (
     <div className="stack stack-l">
       <PageHead title="Overview" sub={waiting === 0 ? "Nothing is waiting for action." : "Counts in amber are waiting for action."} />
 
+      <Tiles title="Service requests" tiles={[
+        { n: c.bookings_unassigned, label: "Waiting to be allocated by our team", to: "/admin/bookings?status=unassigned", allowed: caps.bookings },
+        { n: c.bookings_matching, label: "Being offered to providers", to: "/admin/bookings?status=matching", allowed: caps.bookings, quiet: true },
+        { n: c.quotes_awaited, label: "Waiting for quotes", to: "/admin/bookings?status=quote_requested", allowed: caps.bookings, quiet: true },
+        { n: c.quotes_to_compare, label: "Quotes with the customer to compare", to: "/admin/bookings?status=quoted", allowed: caps.bookings, quiet: true },
+      ]} />
+
+      {caps.bookings && (
+        <Panel title="Needs manual intervention" flush={queue.length > 0} actions={<Link className="btn btn-ghost btn-s" to="/admin/bookings?status=exceptions">All exceptions</Link>}>
+          {queue.length === 0 ? <p className="muted small">Nothing is waiting for our team: no request without a provider, open emergency, reported problem or replacement awaiting the customer.</p> : (
+            <div className="rows">
+              {queue.map((b) => (
+                <Link key={b.id} className="rowlink" to={`/admin/bookings/${b.id}`}>
+                  <div className="stack stack-s grow">
+                    <div className="row row-s"><span className="strong">{b.category}</span>{b.urgent === 1 && <Badge tone="orange">Emergency</Badge>}{b.approval === 1 && <Badge tone="yellow">Customer to approve new provider</Badge>}</div>
+                    <span className="small muted">{b.ref} · {b.area} · {b.timing === "asap" ? "as soon as possible" : fmtShort(b.start_at)} · requested {fmtShort(b.created_at)}</span>
+                  </div>
+                  <StatusBadge status={b.status} labels={BOOKING_STATUS} />
+                  <Icon name="chevron-right" size={18} className="muted" />
+                </Link>
+              ))}
+            </div>
+          )}
+        </Panel>
+      )}
+
       <Tiles title="Service bookings" tiles={[
-        { n: c.bookings_unassigned, label: "No provider available", to: "/admin/bookings?status=unassigned", allowed: caps.bookings },
+        { n: c.bookings_payment_due, label: "Provider confirmed, payment due", to: "/admin/bookings?status=accepted", allowed: caps.bookings, quiet: true },
+        { n: c.bookings_confirmed, label: "Confirmed and upcoming", to: "/admin/bookings?status=confirmed", allowed: caps.bookings, quiet: true },
+        { n: c.bookings_live, label: "On the way or in progress", to: "/admin/bookings?status=upcoming", allowed: caps.bookings, quiet: true },
         { n: c.bookings_disputed, label: "Under review after a reported problem", to: "/admin/bookings?status=disputed", allowed: caps.bookings },
         { n: c.transfers_blocked, label: "Provider transfers on hold", to: caps.finance ? "/admin/finance?view=exceptions" : "/admin/bookings?status=exceptions", allowed: caps.finance || caps.bookings },
         { n: c.awaiting_confirmation, label: "Completed, not yet confirmed by customer", to: "/admin/bookings?status=completed", allowed: caps.bookings, quiet: true },

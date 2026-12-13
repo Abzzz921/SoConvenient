@@ -1,25 +1,16 @@
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { financeExceptions, getApplication, overview } from "../app/.server/admin";
-import { handleApi, runScheduled } from "../app/.server/api";
+import { runScheduled } from "../app/.server/api";
 import { getBooking, providerEarnings, staffListBookings } from "../app/.server/bookings";
 import { getThread } from "../app/.server/comms";
 import { driverWorkspace } from "../app/.server/orders";
 import { getProviderWorkspace } from "../app/.server/providers";
 import { stripeDouble } from "./stripe-double";
-import { type Client, ORIGIN, addAddress, anon, completeCheckout, openServices, provider, row, rows, signUp, staff, tomorrow, uniq, webhook, zone } from "./helpers";
+import { type Client, PDF, addAddress, anon, completeCheckout, openServices, provider, serviceFor, row, rows, signUp, staff, tomorrow, uniq, upload, webhook, zone } from "./helpers";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82]);
-const PDF = new TextEncoder().encode("%PDF-1.4\n%test\n");
 
-async function upload(c: Client, purpose: string, bytes: Uint8Array, name = "photo.png", type = "image/png"): Promise<string> {
-  const form = new FormData();
-  form.set("purpose", purpose);
-  form.set("file", new File([bytes as Uint8Array<ArrayBuffer>], name, { type }));
-  const res = (await handleApi(new Request(`${ORIGIN}/api/upload`, { method: "POST", headers: { Origin: ORIGIN, Cookie: c.cookie, "CF-Connecting-IP": c.ip }, body: form }), env))!;
-  if (res.status !== 200) throw new Error(`upload failed: ${res.status}`);
-  return ((await res.json()) as { data: { key: string } }).data.key;
-}
 const stored = async (key: string) => ({ row: Boolean(await row("SELECT 1 AS x FROM uploads WHERE key = ?", key)), file: (await env.BUCKET!.head(key)) !== null });
 const audited = (action: string, entityId: string) => rows<{ reason: string | null; meta: string | null; actor_id: string | null }>("SELECT reason, meta, actor_id FROM audit_log WHERE action = ? AND entity_id = ? ORDER BY created_at", action, entityId);
 
@@ -29,7 +20,7 @@ beforeAll(async () => {
   await openServices(admin);
 });
 
-const apply = (c: Client) => c.must("provider.apply", { type: "individual", display_name: `Applicant ${uniq()}`, legal_name: "Alex Applicant", phone: "07700 900222", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
+const apply = (c: Client) => c.must("provider.apply", { type: "individual", display_name: `Applicant ${uniq()}`, legal_name: "Alex Applicant", phone: "07700 900222", business_address: "1 Trade Yard, Dagenham, RM9 5XX", base_postcode: "RM9 5XX", uk_wide: true, category_ids: ["cleaning"] });
 async function document(c: Client, context: "provider" | "driver" = "provider", kind = context === "provider" ? "insurance" : "driving_licence") {
   const key = await upload(c, "document", PDF, "evidence.pdf", "application/pdf");
   const { id } = await c.must<{ id: string }>("document.add", { context, kind, upload_key: key });
@@ -42,9 +33,9 @@ async function finished(price = "50") {
   const p = await provider(admin, { areas: z.outward, price });
   const customer = await signUp();
   const addressId = await addAddress(customer, z.postcode);
-  const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
+  const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
   const offer = (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id;
-  await p.client.must("booking.offer", { offer_id: offer, accept: true });
+  await p.client.must("booking.offer", { offer_id: offer, accept: true, available: true });
   const { url, paymentId } = await customer.must("booking.pay", { booking_id: id });
   const session = await completeCheckout(url);
   for (const to of ["en_route", "in_progress", "completed"]) await p.client.must("booking.progress", { booking_id: id, to });
@@ -59,7 +50,7 @@ describe("listing photos", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward, stripe: false });
     const other = await provider(admin, { areas: z.outward, stripe: false });
-    const base = { id: p.listingId, category_id: "cleaning", title: "Home clean", description: "A thorough clean of the whole home.", pricing_type: "fixed", price_gbp: "50", allow_manual: true, allow_auto: true };
+    const base = { id: p.listingId, category_id: "cleaning", title: "Home clean", description: "A thorough clean of the whole home.", pricing_type: "fixed", price_gbp: "50" };
     const first = await upload(p.client, "listing", PNG);
     await p.client.must("listing.save", { ...base, image_key: first });
     expect((await row("SELECT image_key FROM listings WHERE id = ?", p.listingId))!.image_key).toBe(first);
@@ -86,7 +77,7 @@ describe("listing photos", () => {
     const z = zone();
     const p = await provider(admin, { areas: z.outward, stripe: false });
     const key = await upload(p.client, "listing", PNG);
-    await p.client.must("listing.save", { id: p.listingId, category_id: "cleaning", title: "Home clean", description: "A thorough clean.", pricing_type: "fixed", price_gbp: "50", allow_manual: true, allow_auto: true, image_key: key });
+    await p.client.must("listing.save", { id: p.listingId, category_id: "cleaning", title: "Home clean", description: "A thorough clean.", pricing_type: "fixed", price_gbp: "50", image_key: key });
     await admin.must("admin.listing.moderate", { id: p.listingId, action: "suspend", note: "Photo under review" });
     expect((await p.client.call("listing.photo.remove", { id: p.listingId })).status).toBe(403);
     expect(await stored(key)).toEqual({ row: true, file: true }); // the evidence staff are reviewing is kept
@@ -281,8 +272,8 @@ describe("finance exceptions", () => {
     const p = await provider(admin, { areas: z.outward });
     const customer = await signUp();
     const addressId = await addAddress(customer, z.postcode);
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
-    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id, accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
+    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id, accept: true, available: true });
     const { url, paymentId } = await customer.must("booking.pay", { booking_id: id });
     const short = stripeDouble.pay(url.split("/").pop()!, { amount_total: 100 });
     await webhook("checkout.session.completed", short);
@@ -301,8 +292,8 @@ describe("finance exceptions", () => {
     const p = await provider(admin, { areas: z.outward });
     const customer = await signUp();
     const addressId = await addAddress(customer, z.postcode);
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
-    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id, accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
+    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id, accept: true, available: true });
     await completeCheckout((await customer.must("booking.pay", { booking_id: id })).url);
     const before = (await overview(await admin.ctx())).counts.cancelled_unrefunded;
 
@@ -331,8 +322,8 @@ describe("live location", () => {
     const p = await provider(admin, { areas: z.outward });
     const customer = await signUp();
     const addressId = await addAddress(customer, z.postcode);
-    const { id } = await customer.must("booking.create", { mode: "manual", listing_id: p.listingId, address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
-    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id, accept: true });
+    const { id } = await customer.must("booking.create", { ...(await serviceFor(p.listingId)), address_id: addressId, timing: "scheduled", urgent: false, date: tomorrow(), time: "10:00", description: "Test job", consent: true });
+    await p.client.must("booking.offer", { offer_id: (await row("SELECT id FROM booking_offers WHERE booking_id = ? AND status = 'pending'", id))!.id, accept: true, available: true });
     await completeCheckout((await customer.must("booking.pay", { booking_id: id })).url);
     await p.client.must("booking.progress", { booking_id: id, to: "en_route" });
     await p.client.must("location.update", { type: "booking", id, lat: 51.54, lng: 0.13, accuracy: 10 });

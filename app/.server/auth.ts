@@ -191,6 +191,20 @@ export async function requestPasswordReset(ctx: Ctx, input: { email: string }) {
   return {};
 }
 
+/** Marks an account created by staff whose owner hasn't chosen a password yet. It can never match a password. */
+export const INVITED = "invited";
+
+/**
+ * Email a one-time link (valid for 7 days) that lets the owner of a staff-created account choose their password.
+ * Reports truthfully whether it was sent; nothing is sent when email isn't configured.
+ */
+export async function sendInvitation(ctx: Ctx, userId: string, email: string, name: string): Promise<{ sent: boolean; reason?: string }> {
+  if (!emailConfigured(ctx.env)) return { sent: false, reason: "Email sending isn't configured." };
+  const token = await issueToken(ctx, "reset", userId, email, 7 * 24 * 60);
+  return sendEmail(ctx, email, "You've been invited to SoConvenient",
+    `Hello ${name},\n\nSoConvenient has set up a service provider account for you. Open this link to choose your password and finish your profile:\n\n${ctx.origin}/reset/${token}\n\nThe link expires in 7 days and can be used once. If you weren't expecting this, you can ignore this message.`);
+}
+
 async function consumeToken(ctx: Ctx, token: string, purpose: "verify" | "reset" | "bootstrap") {
   const id = await sha256Hex(token);
   const row = await one<{ user_id: string | null; email: string | null }>(

@@ -2,7 +2,7 @@ import { Link, useLoaderData, type LoaderFunctionArgs } from "react-router";
 import { listAddresses } from "~/.server/comms";
 import { param, userCtx } from "~/.server/load";
 import { listCategories } from "~/.server/providers";
-import { BookingForm } from "~/components/bookform";
+import { BOOKING_KINDS, BookingForm, type BookingKind } from "~/components/bookform";
 import { Icon } from "~/components/icons";
 import { pageTitle } from "~/components/shell";
 
@@ -16,25 +16,27 @@ export async function loader(args: LoaderFunctionArgs) {
     .map((c) => ({ id: c.id, name: c.name, parent: c.parent_id ? byId.get(c.parent_id)?.name ?? null : null, sort: `${c.parent_id ? byId.get(c.parent_id)?.name : c.name}|${c.parent_id ? c.name : ""}` }))
     .sort((a, b) => a.sort.localeCompare(b.sort))
     .map(({ sort: _sort, ...c }) => c);
-  const wanted = param(new URL(args.request.url), "category");
-  return { categories, initial: categories.some((c) => c.id === wanted) ? wanted : null, addresses: await listAddresses(ctx), now: ctx.now };
+  const url = new URL(args.request.url);
+  const wanted = param(url, "category");
+  const type = param(url, "type");
+  return { categories, initial: categories.some((c) => c.id === wanted) ? wanted : null, kind: (type && type in BOOKING_KINDS ? type : "scheduled") as BookingKind, addresses: await listAddresses(ctx), now: ctx.now };
 }
 
-export const meta = () => pageTitle("Automatic matching");
+export const meta = () => pageTitle("Book a service");
 
 export default function BookAuto() {
-  const { categories, initial, addresses, now } = useLoaderData<typeof loader>();
+  const { categories, initial, kind, addresses, now } = useLoaderData<typeof loader>();
   return (
     <div className="wrap section-tight">
       <div className="stack stack-l">
         <header>
           <Link className="back" to="/services"><Icon name="arrow-left" size={16} />All services</Link>
           <div className="stack stack-s">
-            <h1>Match me with a provider</h1>
-            <p className="lede">Your request is offered to approved providers who cover your area and are free at that time, best match first, and never above the price you set.</p>
+            <h1>Book a service</h1>
+            <p className="lede">Tell us what you need. We find an approved provider who covers your area and confirms they're free.</p>
           </div>
         </header>
-        <BookingForm categories={categories} initialCategory={initial} addresses={addresses} now={now} />
+        <BookingForm key={`${initial}:${kind}`} categories={categories} initialCategory={initial} initialKind={kind} addresses={addresses} now={now} />
       </div>
     </div>
   );
