@@ -109,7 +109,9 @@ Workers Builds settings (Cloudflare dashboard → Workers & Pages → soconvenie
 Node 22 comes from `.node-version`. Database and bucket IDs live in `wrangler.jsonc` (they are not secrets).
 Secrets are never committed: set them in the dashboard (Settings → Variables and Secrets) or with
 `npx wrangler secret put NAME --env production`. Names: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
-`RESEND_API_KEY`, `EMAIL_FROM`, `APP_URL`. Until they are set, payments and email stay off and the site says so.
+`RESEND_API_KEY`, `EMAIL_FROM`. Until they are set, payments and email stay off and the site says so. `APP_URL` (the
+public address used in emails and Stripe return links) is a plain variable in `wrangler.jsonc`: change it there if
+you move to your own domain.
 
 First administrator on the live site (run once, from this folder):
 

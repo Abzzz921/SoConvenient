@@ -36,7 +36,7 @@
     "production": {
       "name": "soconvenient",
       "preview_urls": false,
-      "vars": { "APP_ENV": "production", "POSTCODE_LOOKUP_URL": "https://api.postcodes.io" },
+      "vars": { "APP_ENV": "production", "POSTCODE_LOOKUP_URL": "https://api.postcodes.io", "APP_URL": "https://soconvenient.administrator-946.workers.dev" },
       "triggers": { "crons": ["* * * * *"] },
       "d1_databases": [
         {
