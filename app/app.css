@@ -364,7 +364,7 @@ dialog.dialog::backdrop { background: rgb(0 0 0 / 0.48); }
 .tool .count { position: absolute; top: 3px; right: 1px; }
 .site-header .count { background: #fff; color: #000; }
 .site-header .avatar { background: rgb(255 255 255 / 0.16); color: #fff; }
-.area-btn { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px 0 9px; margin-right: 4px; border-radius: var(--pill); font-size: 0.8125rem; font-weight: 500; color: rgb(255 255 255 / 0.86); cursor: pointer; list-style: none; transition: background 0.15s; }
+.area-btn { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px 0 9px; margin-right: 4px; border-radius: var(--pill); font-size: 0.8125rem; font-weight: 500; color: rgb(255 255 255 / 0.86); cursor: pointer; list-style: none; white-space: nowrap; transition: background 0.15s; }
 .area-btn::-webkit-details-marker { display: none; }
 .area-btn:hover, .area[open] .area-btn { background: rgb(255 255 255 / 0.12); color: #fff; }
 .menu-pop.area-pop { width: 320px; padding: 16px; }
